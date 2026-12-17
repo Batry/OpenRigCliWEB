@@ -1,0 +1,565 @@
+import { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Workflow,
+  LayoutDashboard,
+  FolderKanban,
+  Network,
+  ListChecks,
+  Settings2,
+  Plus,
+  RefreshCw,
+  CircleAlert,
+  ChevronRight,
+  ArrowRight,
+  Layers,
+  FolderOpen,
+  Play,
+  Server,
+  SquareTerminal,
+  Activity,
+  Clock3,
+  FolderPlus,
+  LoaderCircle,
+  Trash2,
+  Pencil,
+  Link2,
+  ShieldCheck,
+  ArrowLeft,
+} from 'lucide-react'
+import {
+  Badge,
+  Dialog,
+  ErrorBox,
+  NewProject,
+  Tasks,
+  SeatList,
+  ScopePanel,
+  api,
+  busy,
+  time,
+} from './views.tsx'
+import type { Dashboard, Project } from '../../shared/types.ts'
+import './style.css'
+import { Studio } from './Studio.tsx'
+
+const pages = [
+  ['overview', '总览', LayoutDashboard],
+  ['studio', '自主开发', Workflow],
+  ['projects', '项目管理', FolderKanban],
+  ['rigs', 'Rig 监控', Network],
+  ['tasks', '任务队列', ListChecks],
+  ['settings', '连接诊断', Settings2],
+] as const
+const navigate = (id: string) => {
+  location.hash = id
+}
+function App() {
+  const [route, setRoute] = useState(location.hash.slice(1) || 'overview')
+  const [data, setData] = useState<Dashboard>(),
+    [lost, setLost] = useState(''),
+    [actionError, setActionError] = useState('')
+  const [working, setWorking] = useState(false),
+    [dialog, setDialog] = useState(''),
+    [value, setValue] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const request = useRef(0)
+  async function refresh(manual = false) {
+    if (manual) setRefreshing(true)
+    const n = ++request.current
+    try {
+      const d = await api<Dashboard>(manual ? 'dashboard?refresh=1' : 'dashboard')
+      if (n === request.current) {
+        setData(d)
+        setLost('')
+      }
+    } catch {
+      if (n === request.current)
+        setLost('无法访问 Web 服务，请检查 WSL 是否运行。当前保留上一次的监控数据。')
+    } finally {
+      if (manual) setRefreshing(false)
+    }
+  }
+  useEffect(() => {
+    const events = new EventSource('/api/events')
+    events.onmessage = () => void refresh()
+    return () => events.close()
+  }, [])
+  const polling = data?.projects.some(busy) || data?.daemonBusy
+  useEffect(() => {
+    void refresh()
+    const timer = setInterval(() => void refresh(), polling ? 900 : 5000)
+    return () => clearInterval(timer)
+  }, [polling])
+  useEffect(() => {
+    const change = () => {
+      setRoute(location.hash.slice(1) || 'overview')
+      setActionError('')
+      setDialog('')
+      window.scrollTo(0, 0)
+    }
+    window.addEventListener('hashchange', change)
+    return () => window.removeEventListener('hashchange', change)
+  }, [])
+  const [page, id] = route.split('/')
+  const title = pages.find((p) => p[0] === page)?.[1] || '总览'
+  if (!data)
+    return (
+      <div className="loading">
+        <img width="45" src="/mark.svg" />
+        {lost || '正在连接本地工作区…'}
+        {lost && <button onClick={() => refresh()}>重试</button>}
+      </div>
+    )
+  const d = data,
+    m = d.monitor,
+    projects = d.projects,
+    rigs = m.rigs
+  const current = page === 'projects' ? projects.find((p) => p.id === id) : undefined
+  const bound = rigs.find((r) => r.id === current?.rigId)
+  const unavailable = !m.lastSuccess && m.state !== 'running'
+  const tasks = [...m.tasks].sort(
+    (a, b) =>
+      Number(b.attention || b.status === 'blocked') - Number(a.attention || a.status === 'blocked') ||
+      (b.updated || '').localeCompare(a.updated || ''),
+  )
+  const counters = [
+    ['项目总数', projects.length, FolderKanban, 'purple'],
+    ['运行中 Rig', rigs.filter((r) => r.status === 'running').length, Activity, 'mint'],
+    ['进行中任务', tasks.filter((t) => t.status === 'in-progress').length, Clock3, 'sky'],
+    [
+      '需要处理',
+      tasks.filter((t) => t.attention || t.status === 'blocked').length,
+      CircleAlert,
+      'orange',
+    ],
+  ] as const
+  async function act(url: string, params: object = {}, remove = false) {
+    setWorking(true)
+    setActionError('')
+    try {
+      await api(url, d.csrf, remove ? undefined : params, remove ? 'DELETE' : 'POST')
+      setDialog('')
+      if (remove) navigate('projects')
+      await refresh()
+    } catch (e) {
+      setActionError((e as Error).message)
+    } finally {
+      setWorking(false)
+    }
+  }
+  const startDaemon = (
+    <button disabled={d.daemonBusy || working} onClick={() => act('daemon/start')}>
+      {d.daemonBusy ? <LoaderCircle className="spin" /> : <Play />}
+      {d.daemonBusy ? '正在启动' : '启动 OpenRig'}
+    </button>
+  )
+  const projectList = (
+    <section className="panel project-list">
+      <div className="panel-head">
+        <h2>
+          {page === 'overview' ? '我的项目' : '全部项目'}{' '}
+          <span className="count">{projects.length}</span>
+        </h2>
+        {page === 'overview' ? (
+          <button className="link" onClick={() => navigate('projects')}>
+            查看全部
+            <ArrowRight />
+          </button>
+        ) : (
+          <button onClick={() => setDialog('register')}>
+            <FolderOpen />
+            登记已有项目
+          </button>
+        )}
+      </div>
+      {projects.length ? (
+        projects.slice(0, page === 'overview' ? 5 : undefined).map((p) => {
+          const rig = rigs.find((r) => r.id === p.rigId)
+          return (
+            <button className="list-row" key={p.id} onClick={() => navigate('projects/' + p.id)}>
+              <span className="tile purple">
+                <FolderKanban />
+              </span>
+              <div className="grow">
+                <b>{p.name}</b>
+                <small className="mono">{p.path}</small>
+              </div>
+              <span className="runtime">{p.runtime}</span>
+              <Badge
+                status={
+                  busy(p) || p.stage === 'failed' || p.stage === 'uncertain'
+                    ? p.stage
+                    : p.rigId
+                      ? m.state === 'running'
+                        ? rig?.seats.some((s) => s.attention)
+                          ? 'attention'
+                          : rig?.status
+                        : 'unknown'
+                      : p.stage
+                }
+              />
+              <ChevronRight />
+            </button>
+          )
+        })
+      ) : (
+        <div className="welcome">
+          <img src="/workspace.svg" alt="" />
+          <div>
+            <h3>创建第一个项目</h3>
+            <p>
+              选择 WSL 工作目录，启动一个 Rig，
+              <br />
+              或接入已有的 OpenRig 工作区。
+            </p>
+            <div className="row">
+              <button onClick={() => setDialog('new')}>
+                <FolderPlus />
+                创建项目
+              </button>
+              <button className="link" onClick={() => setDialog('register')}>
+                登记已有项目
+                <ChevronRight />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+  return (
+    <>
+      <aside>
+        <div className="brand">
+          <img src="/mark.svg" />
+          OpenRig<span>WEB</span>
+        </div>
+        <nav>
+          <div className="nav-label">工作空间</div>
+          {pages.map(([k, t, Icon]) => (
+            <button
+              key={k}
+              className={(page === k ? 'active ' : '') + (k === 'settings' ? 'settings' : '')}
+              onClick={() => navigate(k)}
+            >
+              <Icon />
+              {t}
+            </button>
+          ))}
+        </nav>
+        <div className="machine">
+          <SquareTerminal />
+          <div>
+            Ubuntu <small>WSL 2 · 本机</small>
+          </div>
+          <i className={'dot ' + (m.state === 'running' ? 'online' : '')} />
+        </div>
+      </aside>
+      <main>
+        <header>
+          <div className="crumb">
+            <Layers />
+            控制台
+            <ChevronRight />
+            {title}
+            {current && (
+              <>
+                <ChevronRight />
+                {current.name}
+              </>
+            )}
+          </div>
+          <div className="row">
+            <span className="muted sync">
+              {m.lastSuccess ? '更新于 ' + time(m.lastSuccess) : '尚未同步'}
+            </span>
+            <button className="icon" aria-label="刷新" title="刷新" onClick={() => refresh(true)}>
+              <RefreshCw className={refreshing ? 'spin' : ''} />
+            </button>
+          </div>
+        </header>
+        <div className="content">
+          <div className="title">
+            <div>
+              {current && (
+                <button className="link back" onClick={() => navigate('projects')}>
+                  <ArrowLeft />
+                  项目列表
+                </button>
+              )}
+              <h1>{current?.name || (page === 'overview' ? '工作区总览' : title)}</h1>
+            </div>
+            {!current && page !== 'settings' && (
+              <button className="primary" onClick={() => setDialog('new')}>
+                <Plus />
+                新建项目
+              </button>
+            )}
+            {current && (
+              <div className="row wrap">
+                <button className="primary" onClick={() => navigate('studio/' + current.id)}>
+                  <Workflow />
+                  自主开发
+                </button>
+                <button
+                  disabled={busy(current) || working}
+                  onClick={() => act(`projects/${current.id}/start`, { opId: crypto.randomUUID() })}
+                >
+                  {busy(current) ? <LoaderCircle className="spin" /> : <Play />}
+                  {busy(current)
+                    ? '启动中'
+                    : current.stage === 'uncertain'
+                      ? '重新核实'
+                      : bound?.status === 'running' && m.state === 'running'
+                        ? '检查运行状态'
+                        : '启动 Rig'}
+                </button>
+              </div>
+            )}
+          </div>
+          <ErrorBox message={lost || (!dialog ? actionError : '') || d.daemonError} />
+          {page !== 'settings' && (m.state !== 'running' || m.warning || m.truncated) && (
+            <div className="banner">
+              <div className="tile">
+                <Server />
+              </div>
+              <div className="grow">
+                <b>
+                  {m.state === 'stopped'
+                    ? 'OpenRig 服务已停止'
+                    : m.state === 'running'
+                      ? '监控数据不完整'
+                      : '暂时无法确认服务状态'}
+                </b>
+                <small>
+                  {m.state === 'stopped'
+                    ? '可以先创建项目，启动 Rig 时会自动启动服务。'
+                    : m.warning || m.message || '仅显示部分记录'}
+                  {m.state !== 'running' && m.lastSuccess ? ' 当前显示上次成功更新的快照。' : ''}
+                </small>
+              </div>
+              {m.state === 'stopped' ? (
+                startDaemon
+              ) : (
+                <button onClick={() => navigate('settings')}>查看诊断</button>
+              )}
+            </div>
+          )}
+          {page === 'studio' && <Studio d={d} projectId={id} />}
+          {page === 'overview' && (
+            <>
+              <div className="metrics">
+                {counters.map(([label, n, Icon, c], i) => (
+                  <div key={label} className="metric">
+                    <span className={'tile ' + c}>
+                      <Icon />
+                    </span>
+                    <div>
+                      {label}
+                      <strong>{i && unavailable ? '—' : n}</strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {projectList}
+              <Tasks compact unknown={unavailable} tasks={tasks} rigs={rigs} />
+            </>
+          )}
+          {page === 'projects' && !current && projectList}
+          {page === 'projects' && current && (
+            <>
+              <section className="panel">
+                <div className="panel-head">
+                  <h2>项目配置</h2>
+                  <button
+                    className="link"
+                    disabled={busy(current) || working}
+                    onClick={() => setDialog('remove')}
+                  >
+                    <Trash2 />
+                    取消登记
+                  </button>
+                </div>
+                <div className="details">
+                  <span>工作目录</span>
+                  <div className="row mono">
+                    {current.path}
+                    {!current.rigId && !busy(current) && current.stage !== 'uncertain' && (
+                      <button
+                        className="icon"
+                        title="修改工作目录"
+                        onClick={() => {
+                          setValue(current.path)
+                          setDialog('path')
+                        }}
+                      >
+                        <Pencil />
+                      </button>
+                    )}
+                  </div>
+                  <span>运行环境</span>
+                  <div>{current.runtime}</div>
+                  <span>关联 Rig</span>
+                  <div className="row">
+                    {current.rigId ? current.rigName : `未绑定 · ${current.rigName}`}
+                    {!current.rigId && current.ready && !busy(current) && (
+                      <button
+                        className="link"
+                        onClick={() => {
+                          setValue('')
+                          setDialog('bind')
+                        }}
+                      >
+                        <Link2 />
+                        绑定已有 Rig
+                      </button>
+                    )}
+                  </div>
+                  {bound?.seats.some((s) => s.attention) && (
+                    <>
+                      <span>Agent 就绪</span>
+                      <div className="row wrap">
+                        <Badge status="attention" />
+                        请在自主开发页检查供应商和启动提示
+                      </div>
+                    </>
+                  )}
+                  <span>启动记录</span>
+                  <div className="row wrap">
+                    <Badge status={current.stage} />
+                    {current.message}
+                  </div>
+                </div>
+              </section>
+              {bound && <SeatList rig={bound} />}
+              <ScopePanel key={current.id + current.path} p={current} d={d} />
+              <Tasks
+                unknown={unavailable}
+                tasks={tasks.filter((t) => t.rigId === current.rigId)}
+                rigs={rigs}
+              />
+            </>
+          )}
+          {page === 'rigs' &&
+            (rigs.length ? (
+              rigs.map((r) => <SeatList key={r.id} rig={r} />)
+            ) : (
+              <section className="panel empty-line">
+                <Network />
+                {unavailable ? '等待连接 OpenRig' : '暂无 Rig，请创建并启动项目'}
+              </section>
+            ))}
+          {page === 'tasks' && <Tasks tasks={tasks} rigs={rigs} unknown={unavailable} />}
+          {page === 'settings' && (
+            <section className="panel">
+              <div className="panel-head">
+                <h2>
+                  <ShieldCheck />
+                  本地连接
+                </h2>
+                {m.state === 'stopped' ? startDaemon : <Badge status={m.state} />}
+              </div>
+              <div className="details">
+                <span>运行状态</span>
+                <div>{m.message || '连接正常'}</div>
+                <span>CLI 版本</span>
+                <div>{d.version}</div>
+                <span>可执行文件</span>
+                <div className="mono">{d.cli || '未检测到'}</div>
+                <span>Daemon</span>
+                <div className="mono">
+                  {m.endpoint || '未连接'} {m.version}
+                </div>
+                <span>可用环境</span>
+                <div>{d.runtimes.join(' · ')}</div>
+                {d.runtimes.includes('codex') && (
+                  <>
+                    <span>Codex 接入</span>
+                    <div>
+                      根据 OpenRig 会话判断就绪状态，支持 CC Switch 和自定义供应商。
+                      <small>Web 服务所在环境的 Codex 配置目录</small>
+                      <code className="mono">{d.codexDirectory}</code>
+                    </div>
+                  </>
+                )}
+                <span>项目根目录</span>
+                <div>
+                  {d.roots.map((r) => (
+                    <p key={r} className="mono">
+                      {r}
+                    </p>
+                  ))}
+                </div>
+                <span>数据刷新</span>
+                <div>事件通知 · 每 5 秒轮询</div>
+              </div>
+            </section>
+          )}
+        </div>
+      </main>
+      {(dialog === 'new' || dialog === 'register') && (
+        <NewProject
+          d={d}
+          close={() => setDialog('')}
+          initialRegister={dialog === 'register'}
+          created={(p) => {
+            setDialog('')
+            void refresh()
+            navigate('projects/' + p.id)
+          }}
+        />
+      )}
+      {current && ['path', 'remove', 'bind'].includes(dialog) && (
+        <Dialog
+          title={dialog === 'remove' ? '取消登记' : dialog === 'path' ? '修改工作目录' : '绑定已有 Rig'}
+          close={() => {
+            setDialog('')
+            setActionError('')
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void act(
+                'projects/' + current.id + (dialog === 'remove' ? '' : '/' + dialog),
+                dialog === 'path' ? { path: value } : { rigId: value },
+                dialog === 'remove',
+              )
+            }}
+          >
+            <fieldset disabled={working}>
+              {dialog === 'remove' ? (
+                <p>从控制台移除「{current.name}」的登记。保留工作目录、Rig 和任务。</p>
+              ) : dialog === 'path' ? (
+                <label>
+                  WSL 工作目录
+                  <input required value={value} onChange={(e) => setValue(e.target.value)} />
+                </label>
+              ) : (
+                <label>
+                  选择 Rig
+                  <select required value={value} onChange={(e) => setValue(e.target.value)}>
+                    <option value="">选择未绑定的 Rig</option>
+                    {rigs
+                      .filter((r) => !projects.some((p) => p.rigId === r.id))
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} · {r.seats[0]?.cwd || r.id}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+              <ErrorBox message={actionError} />
+              <div className="actions">
+                <button className="primary">确认</button>
+              </div>
+            </fieldset>
+          </form>
+        </Dialog>
+      )}
+    </>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)

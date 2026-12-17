@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 190" fill="none">
+<defs>
+<linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#9eaaff"/><stop offset="1" stop-color="#6465ec"/></linearGradient>
+<linearGradient id="a" x1="0" y1="0" x2=".85" y2="1"><stop stop-color="#e3e9ff"/><stop offset="1" stop-color="#aebdff"/></linearGradient>
+<pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#cbd4f2"/></pattern>
+</defs>
+<rect x="8" y="16" width="244" height="154" rx="76" fill="url(#grid)"/>
+<path d="m24 126 114-55 103 49-112 55z" fill="#eff1ff"/><path d="m24 126 114-55 103 49-112 55z" stroke="#cbd4ff" stroke-dasharray="4 4"/>
+<path d="m63 113 92-36 56 41-85 38z" fill="#d1d9ff"/>
+<path d="m65 58 29-13 16 6 10 9 39-17q7-3 9 4l10 59-89 39-26-79q-2-6 2-8Z" fill="url(#b)" stroke="#5965e6" stroke-width="1.5"/>
+<path d="m94 72 67-29 24 64-68 29z" stroke="#9faeef" fill="#e7ecff"/>
+<path d="m103 61 53-24 19 8 3 64-67 29z" fill="white" stroke="#98a9f5" stroke-width="1.5"/>
+<path d="m156 37 2 15 17-7M115 71l29-13m-28 21 44-20m-43 28 33-15" stroke="#bac6fc" stroke-width="3" stroke-linecap="round"/>
+<path d="m89 144 12-59q1-5 7-7l80-36q6-2 6 4l-11 61q-1 6-8 8l-79 34q-7 2-7-5Z" fill="url(#a)" stroke="#7b8df7" stroke-width="1.5"/>
+<path d="m64 65 25 13 12 7-12 59-2-1-18-17z" fill="#7480f6"/>
+<path d="m128 98 21-9m-21 17 31-14" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
+<g transform="translate(178 115)"><circle r="20" fill="#5559e9" stroke="white" stroke-width="4"/><path d="M-7 0H7M0-7V7" stroke="white" stroke-width="3" stroke-linecap="round"/></g>
+<path d="M49 79v12m-6-6h12m139-62v12m-6-6h12M99 19v8m-4-4h8" stroke="#97a8ff" stroke-linecap="round" stroke-width="2.5"/>
+</svg>
