@@ -174,6 +174,14 @@ export class UsageLedger {
       .map((row) => this.rowToRecord(row as Record<string, unknown>))
   }
 
+  listSubscriptions(): string[] {
+    this.assertOpen()
+    return this.db
+      .prepare('SELECT DISTINCT subscription_key FROM usage_records ORDER BY subscription_key')
+      .all()
+      .map((row) => String((row as Record<string, unknown>).subscription_key))
+  }
+
   summary(subscriptionKey: string): UsageLedgerSummary {
     const records = this.list(subscriptionKey, 1000)
     const summary: UsageLedgerSummary = {

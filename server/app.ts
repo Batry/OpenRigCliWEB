@@ -335,6 +335,13 @@ export async function buildApp(port: number, options: BuildAppOptions = {}) {
     '/api/providers/:id/models',
     (req): Promise<ProviderCatalog> => providers.models(req.params.id, req.query.query ?? ''),
   )
+  app.get('/api/usage', () => {
+    const subscriptions = tokenLedger.listSubscriptions()
+    return {
+      subscriptions: subscriptions.map((key) => tokenLedger.summary(key)),
+      records: subscriptions.flatMap((key) => tokenLedger.list(key, 200)),
+    }
+  })
   app.post<ProviderId & { Body: RevisionBody & { modelId?: unknown } }>(
     '/api/providers/:id/models',
     (req): Promise<ProviderCatalog> =>

@@ -815,3 +815,70 @@ interface RuntimeAdapter {
 - 密钥不进入项目文件、SQLite、OpenRig 状态、日志、快照或浏览器响应。
 - 安装、doctor、配置校验、模型测试、重试和修复可以重复执行。
 - CC Switch 不存在时所有核心功能完整可用。
+
+## 24. TokenEater 集成
+
+### 24.1 目标
+
+在现有工作流之上增加一条本地模型代理路径，把“减少 token”“修复工具配对”“按 Agent 分配模型”和“用量费用账本”落成可验证行为。
+
+```text
+Agent
+→ localhost OpenAI-compatible proxy
+→ 请求修复与上下文压缩
+→ CredentialBroker/ProviderService
+→ Provider
+→ 归一化用量
+→ 响应
+→ Agent
+→ 幂等 SQLite 用量与费用账本
+```
+
+代理只转发，不自行切换供应商。供应商和模型选择仍由运行开始前冻结的 `WorkflowNodeBinding` 决定；`ModelPlanner` 只生成选择，不访问网络。
+
+### 24.2 已落地源码
+
+| 模块 | 文件 | 职责 |
+| --- | --- | --- |
+| 协议类型 | `server/tokeneater/types.ts` | 用量状态、压缩指令、修复问题、模型规划和拒绝原因的领域模型 |
+| 上下文压缩 | `server/tokeneater/context-compressor.ts` | 独立实现 `regex`、`load`、`save`，保护系统提示词、最近消息、代码块、工具参数、媒体和最终回答，强制字典与长度上限 |
+| 请求修复 | `server/tokeneater/request-repair.ts` | 修复 Chat Completions 与 Responses API 的工具调用/结果配对；合法 JSON 保留原始字节，Responses 只修复无效转义和控制字符 |
+| 用量归一化 | `server/tokeneater/usage-normalizer.ts` | 解析 Chat JSON、Responses JSON 和 SSE 用量；未知不显示为零，估算不显示为真实 |
+| 模型规划 | `server/tokeneater/model-planner.ts` | 确定性选择；显式 Provider、模型和 fallback 始终优先；保存结构化拒绝原因 |
+| 用量账本 | `server/tokeneater/usage-ledger.ts` | 独立 SQLite 账本，按订阅键和请求编号幂等写入 |
+| 本地代理 | `server/tokeneater/proxy.ts` | 独立 loopback 端口，独立请求体限制；注入上游凭据、修复请求、压缩上下文、捕获用量并写账本 |
+
+Codex 适配器在 `RIGWEB_TOKEN_PROXY` 不为 `0` 时使用代理 Base URL；代理 URL 包含 `providerId`、`providerRevision` 和 `credentialRevision`，任何修订变化都会让旧租约立即失效。压缩指令通过 `RIGWEB_TOKEN_PROXY_COMPRESSION` 环境变量注入，格式为 TokenEater 指令数组。
+
+### 24.3 按 Agent 的智能模型分配
+
+Agent 定义新增可选字段：
+
+```yaml
+model:
+  providerId: fallback-provider
+  modelId: fallback-model
+modelPolicy: auto
+autoModel:
+  capabilities: [coding, tool-use]
+  contextLengthTokens: 64000
+  maxOutputTokens: 8192
+  budgetUsdPerRun: 0.5
+  maxUsdPerRequest: 0.05
+  preferFast: true
+```
+
+当 `modelPolicy: auto` 时，节点显式覆盖、创建运行时的 `nodeModels`、`agentModels` 仍然最优先；没有显式覆盖的节点由规划器从已配置且已填 Key 的供应商目录中确定性选择。规划器拒绝原因使用 discriminated union，分别表示缺少能力、上下文不足、输出不足、超预算和显式覆盖。
+
+### 24.4 当前验证
+
+| 命令 | 结果 |
+| --- | --- |
+| `npx tsx --test tests/tokeneater.test.ts` | 通过 |
+| `npx tsx --test tests/token-proxy.test.ts` | 通过 |
+| `npx tsx --test tests/usage-ledger.test.ts` | 通过 |
+| `npm run check` | 退出码 0 |
+| `npm test` | 全部通过 |
+| `npm run build` | 退出码 0 |
+
+真实中转站上的流式响应、取消、429 和并发仍按阶段 4 的“待原型验证”处理。本地代理目前缓冲受限响应，不承诺端到端零缓冲。
