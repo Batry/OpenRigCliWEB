@@ -27,6 +27,8 @@ import { RuntimeBridge } from './runtime-bridge.ts'
 import { RuntimeExecutableResolver } from './runtime-executable-resolver.ts'
 import { RuntimeLaunchPlanRegistry, type RuntimeId } from './runtime-launch-plan.ts'
 import { RuntimeSeatLauncher } from './runtime-seat-launcher.ts'
+import { TokenProxyServer } from './tokeneater/proxy.ts'
+import { UsageLedger } from './tokeneater/usage-ledger.ts'
 import { ConfigurationRegistry, ConfigurationConflictError, ConfigurationError } from './configuration/registry.ts'
 import { PromptTemplateError } from './configuration/template.ts'
 import { DefinitionError } from './configuration/validation.ts'
@@ -113,6 +115,29 @@ export async function buildApp(port: number, options: BuildAppOptions = {}) {
   const runtimeBridge = paths.platform === 'win32'
     ? undefined
     : new RuntimeBridge(paths, providers, new CredentialBroker(credentials))
+  const tokenLedger = new UsageLedger(join(dir, 'usage.sqlite'))
+  const tokenCompressionText = process.env.RIGWEB_TOKEN_PROXY_COMPRESSION
+  let tokenCompression: { enabled: boolean; instructions?: unknown } = { enabled: false }
+  if (tokenCompressionText !== undefined && tokenCompressionText !== '') {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(tokenCompressionText)
+    } catch {
+      throw new Error('RIGWEB_TOKEN_PROXY_COMPRESSION 不是合法 JSON')
+    }
+    tokenCompression = { enabled: true, instructions: parsed }
+  }
+  const tokenProxy = new TokenProxyServer({
+    providers,
+    ledger: tokenLedger,
+    compression: tokenCompression,
+  })
+  const tokenProxyEnabled = process.env.RIGWEB_TOKEN_PROXY !== '0'
+  const tokenProxyInfo = tokenProxyEnabled ? await tokenProxy.start() : undefined
+  const resolveProxyBaseUrl = tokenProxyInfo
+    ? (input: { providerId: string; providerRevision: number; credentialRevision: number }) =>
+        tokenProxyInfo.baseUrlFor(input.providerId, input.providerRevision, input.credentialRevision)
+    : undefined
   const runtimeLauncher = runtimeBridge
     ? new RuntimeSeatLauncher({
         manager,
@@ -121,6 +146,7 @@ export async function buildApp(port: number, options: BuildAppOptions = {}) {
         adapters: runtimeAdapters,
         bridge: runtimeBridge,
         resolveRuntimeExecutable: (runtime) => runtimeExecutables.resolve(runtime),
+        resolveProxyBaseUrl,
       })
     : {
         launch: async () => {
@@ -499,6 +525,8 @@ export async function buildApp(port: number, options: BuildAppOptions = {}) {
     await scheduler.close()
     await runtimeLauncher.close?.()
     await runtimeBridge?.close()
+    if (tokenProxyEnabled) await tokenProxy.close()
+    tokenLedger.close()
     projects.close()
     workflowStore.close()
   })

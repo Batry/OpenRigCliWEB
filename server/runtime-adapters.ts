@@ -25,17 +25,21 @@ export interface RuntimeAdapterPreparation {
   credentialEnv: string
 }
 
+export interface RuntimeAdapterPrepareInput {
+  plan: RuntimeLaunchPlan
+  provider: RuntimeProviderSnapshot
+  runtimeVersion: string
+  /** Loopback TokenEater proxy base URL; when set it replaces provider.baseUrl. */
+  proxyBaseUrl?: string
+}
+
 export interface RuntimeAdapter {
   readonly runtime: RuntimeId
   readonly status: RuntimeIntegrationStatus
   readonly verifiedVersions: readonly string[]
   readonly supportedProtocols: readonly RuntimeProviderSnapshot['protocol'][]
   exactVersionRequired: boolean
-  prepare(input: {
-    plan: RuntimeLaunchPlan
-    provider: RuntimeProviderSnapshot
-    runtimeVersion: string
-  }): Promise<RuntimeAdapterPreparation>
+  prepare(input: RuntimeAdapterPrepareInput): Promise<RuntimeAdapterPreparation>
 }
 
 export function normalizedRuntimeVersion(value: unknown) {
@@ -108,7 +112,7 @@ export class CodexRuntimeAdapter implements RuntimeAdapter {
   readonly supportedProtocols = ['openai-compatible'] as const
   readonly exactVersionRequired = true
 
-  async prepare({ plan, provider }: Parameters<RuntimeAdapter['prepare']>[0]) {
+  async prepare({ plan, provider, proxyBaseUrl }: RuntimeAdapterPrepareInput) {
     if (!this.supportedProtocols.includes(provider.protocol as 'openai-compatible'))
       throw new ProviderError('protocol_mismatch', 'Codex 运行时只支持 OpenAI-compatible 供应商')
     privateRuntimeHome(plan.runtimeHome)
@@ -121,7 +125,7 @@ export class CodexRuntimeAdapter implements RuntimeAdapter {
       '',
       '[model_providers.openrigweb]',
       'name = "OpenRigWeb"',
-      `base_url = ${tomlString(provider.baseUrl)}`,
+      `base_url = ${tomlString(proxyBaseUrl ?? provider.baseUrl)}`,
       'env_key = "OPENRIGWEB_PROVIDER_KEY"',
       'wire_api = "responses"',
       '',
@@ -147,7 +151,7 @@ class UnverifiedRuntimeAdapter implements RuntimeAdapter {
 
   readonly verifiedVersions: readonly string[] = []
 
-  async prepare(): Promise<RuntimeAdapterPreparation> {
+  async prepare(_input: RuntimeAdapterPrepareInput): Promise<RuntimeAdapterPreparation> {
     throw new ProviderError(
       'protocol_mismatch',
       `${this.runtime} 尚未通过本机真实请求验证，默认启动已拒绝`,
@@ -168,7 +172,7 @@ export class RuntimeAdapterRegistry {
     return adapter
   }
 
-  async prepare(input: Parameters<RuntimeAdapter['prepare']>[0]) {
+  async prepare(input: RuntimeAdapterPrepareInput) {
     const adapter = this.get(input.plan.runtime)
     const observed = normalizedRuntimeVersion(input.runtimeVersion)
     if (!observed)

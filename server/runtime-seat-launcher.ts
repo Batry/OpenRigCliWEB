@@ -77,6 +77,11 @@ export interface RuntimeSeatLauncherOptions {
   adapters: RuntimeAdapterRegistry
   bridge: RuntimeBridge
   resolveRuntimeExecutable: (runtime: RuntimeId) => Promise<string>
+  resolveProxyBaseUrl?: (input: {
+    providerId: string
+    providerRevision: number
+    credentialRevision: number
+  }) => string
   wrapper?: RuntimeWrapperCommand
   agents?: Pick<RuntimeAgentResolver, 'resolve'>
   executeAdd?: (input: {
@@ -363,6 +368,15 @@ export class RuntimeSeatLauncher {
         plan: target.plan,
         provider: target.provider,
         runtimeVersion: request.expectedRuntimeVersion,
+        ...(this.options.resolveProxyBaseUrl === undefined
+          ? {}
+          : {
+              proxyBaseUrl: this.options.resolveProxyBaseUrl({
+                providerId: request.providerId,
+                providerRevision: request.providerRevision,
+                credentialRevision: request.credentialRevision,
+              }),
+            }),
       })
       if (prepared.runtimeVersion !== request.expectedRuntimeVersion)
         throw new Error('运行时适配器返回的版本与版本探测结果不一致')
