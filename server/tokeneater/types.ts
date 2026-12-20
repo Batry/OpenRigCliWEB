@@ -54,6 +54,15 @@ export interface CompressionResult {
   compressedBytes: number
 }
 
+export interface ResponsesCompressionResult {
+  /** The transformed Responses API input array. */
+  input: unknown[]
+  dictionary: Record<string, string>
+  compressedTags: string[]
+  eligibleBytes: number
+  compressedBytes: number
+}
+
 export interface RepairIssue {
   code:
     | 'missing_tool_calls'

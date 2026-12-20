@@ -753,3 +753,63 @@
     height: 15px;
   }
 }
+
+.cfg-policy-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 2px 0;
+  color: #3e4b66;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cfg-policy-toggle input {
+  margin-top: 3px;
+  accent-color: var(--accent, #525be0);
+}
+
+.cfg-policy-toggle span {
+  display: grid;
+  gap: 2px;
+}
+
+.cfg-policy-toggle small {
+  color: #7a879e;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.cfg-policy-fields {
+  display: grid;
+  gap: 10px;
+  margin: 5px 0 12px;
+  padding: 12px;
+  border: 1px solid #dce2f0;
+  border-radius: 10px;
+  background: #f8f9fd;
+}
+
+.cfg-check-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.cfg-check-list label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid #dce2f0;
+  border-radius: 7px;
+  color: #536083;
+  background: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cfg-check-list input {
+  margin: 0;
+  accent-color: var(--accent, #525be0);
+}

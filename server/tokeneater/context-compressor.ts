@@ -1,4 +1,9 @@
-import { compressionTagPattern, type CompressionInstruction, type CompressionResult } from './types.ts'
+import {
+  compressionTagPattern,
+  type CompressionInstruction,
+  type CompressionResult,
+  type ResponsesCompressionResult,
+} from './types.ts'
 
 export const maximumInstructions = 64
 export const maximumRegexLength = 1024
@@ -240,5 +245,74 @@ export function expandMessages(messages: unknown, dictionary: Record<string, str
     }
     return expanded
   })
+}
+
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error(`${label}必须是对象`)
+  return value as Record<string, unknown>
+}
+
+/**
+ * Compress Responses API input text while keeping system/developer messages,
+ * tool calls, tool outputs, reasoning, media and the latest message intact.
+ */
+export function compressResponsesInput(
+  input: unknown,
+  instructions: unknown,
+): ResponsesCompressionResult {
+  if (!Array.isArray(input)) throw new Error('Responses input 必须是数组')
+  if (input.length === 0) throw new Error('Responses input 不能为空')
+  const parsed = parseInstructions(instructions)
+  const dictionary = new Map<string, string>()
+  const nextTag = { value: 1 }
+  let eligibleBytes = 0
+  let compressedBytes = 0
+  let lastMessageIndex = -1
+  for (let index = input.length - 1; index >= 0; index -= 1) {
+    const item = record(input[index], `input[${index}]`)
+    if (item.type === 'message') {
+      lastMessageIndex = index
+      break
+    }
+  }
+
+  const output = input.map((raw, index) => {
+    const item = record(raw, `input[${index}]`)
+    if (
+      item.type !== 'message' ||
+      index === lastMessageIndex ||
+      (item.role !== 'user' && item.role !== 'assistant') ||
+      !Array.isArray(item.content)
+    )
+      return item
+    const content = item.content.map((rawEntry, entryIndex) => {
+      const entry = record(rawEntry, `input[${index}].content[${entryIndex}]`)
+      if (entry.type !== 'input_text' || typeof entry.text !== 'string') return entry
+      let transformed = entry.text
+      for (const instruction of parsed) {
+        transformed = applyInstruction(transformed, instruction, dictionary, nextTag)
+      }
+      eligibleBytes += Buffer.byteLength(entry.text, 'utf8')
+      compressedBytes += Buffer.byteLength(transformed, 'utf8')
+      return { ...entry, text: transformed }
+    })
+    return { ...item, content }
+  })
+
+  if (nextTag.value - 1 > maximumTagCount)
+    throw new Error('压缩标签数量超出上限')
+  const compactDictionary: Record<string, string> = {}
+  for (const [tag, value] of dictionary) compactDictionary[tag] = value
+  const compressedTags = Object.keys(compactDictionary).sort(
+    (a, b) => Number(a.match(/\d+/)?.[0] ?? 0) - Number(b.match(/\d+/)?.[0] ?? 0),
+  )
+  return {
+    input: output,
+    dictionary: compactDictionary,
+    compressedTags,
+    eligibleBytes,
+    compressedBytes,
+  }
 }
 

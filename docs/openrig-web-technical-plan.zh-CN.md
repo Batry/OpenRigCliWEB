@@ -841,7 +841,7 @@ Agent
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
 | 协议类型 | `server/tokeneater/types.ts` | 用量状态、压缩指令、修复问题、模型规划和拒绝原因的领域模型 |
-| 上下文压缩 | `server/tokeneater/context-compressor.ts` | 独立实现 `regex`、`load`、`save`，保护系统提示词、最近消息、代码块、工具参数、媒体和最终回答，强制字典与长度上限 |
+| 上下文压缩 | `server/tokeneater/context-compressor.ts` | 独立实现 `regex`、`load`、`save`，同时支持 Chat Completions 与 Responses input；保护系统提示词、最近消息、代码块、工具参数、媒体和最终回答，强制字典与长度上限 |
 | 请求修复 | `server/tokeneater/request-repair.ts` | 修复 Chat Completions 与 Responses API 的工具调用/结果配对；合法 JSON 保留原始字节，Responses 只修复无效转义和控制字符 |
 | 用量归一化 | `server/tokeneater/usage-normalizer.ts` | 解析 Chat JSON、Responses JSON 和 SSE 用量；未知不显示为零，估算不显示为真实 |
 | 模型规划 | `server/tokeneater/model-planner.ts` | 确定性选择；显式 Provider、模型和 fallback 始终优先；保存结构化拒绝原因 |
@@ -881,4 +881,4 @@ autoModel:
 | `npm test` | 全部通过 |
 | `npm run build` | 退出码 0 |
 
-真实中转站上的流式响应、取消、429 和并发仍按阶段 4 的“待原型验证”处理。本地代理目前缓冲受限响应，不承诺端到端零缓冲。
+本地代理对 `text/event-stream` 响应做受限流式透传并记录最终用量块，非流式响应仍受限缓冲。真实中转站上的取消、429 和并发仍按阶段 4 的“待原型验证”处理，需要真实 Key 和运行时才能完成认证。

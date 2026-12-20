@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   compressMessages,
+  compressResponsesInput,
   expandMessages,
 } from '../server/tokeneater/context-compressor.ts'
 import {
@@ -101,6 +102,32 @@ test('context compressor enforces instruction and dictionary limits', () => {
     ),
     /压缩字典条目超出上限/,
   )
+})
+
+test('responses compressor keeps tool args, outputs, reasoning and the last message intact', () => {
+  const input = [
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'old PELICAN_鹈鹕 context' }] },
+    {
+      type: 'function_call',
+      call_id: 'c1',
+      name: 'f',
+      arguments: '{"x":"PELICAN_鹈鹕"}',
+    },
+    { type: 'function_call_output', call_id: 'c1', output: 'PELICAN_鹈鹕 shell output' },
+    { type: 'reasoning', summary: [{ type: 'summary_text', text: 'PELICAN_鹈鹕 reasoning' }] },
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'latest PELICAN_鹈鹕' }] },
+  ]
+  const result = compressResponsesInput(input, [{ regex: ['PELICAN_鹈鹕'] }])
+  const out = result.input as Array<Record<string, unknown>>
+  assert.equal((out[0].content as Array<Record<string, unknown>>)[0].text, 'old TAG_1_ context')
+  assert.equal(out[1].arguments, '{"x":"PELICAN_鹈鹕"}')
+  assert.equal(out[2].output, 'PELICAN_鹈鹕 shell output')
+  assert.equal(
+    (out[3].summary as Array<Record<string, unknown>>)[0].text,
+    'PELICAN_鹈鹕 reasoning',
+  )
+  assert.equal((out[4].content as Array<Record<string, unknown>>)[0].text, 'latest PELICAN_鹈鹕')
+  assert.equal(result.dictionary.TAG_1_, 'PELICAN_鹈鹕')
 })
 
 test('chat repair pairs tool calls, drops orphans and duplicates, and preserves valid bytes', () => {

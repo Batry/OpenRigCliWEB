@@ -48,6 +48,18 @@ interface AgentModelDraft {
   effort: string
 }
 
+interface AgentAutoModelDraft {
+  enabled: boolean
+  capabilities: string[]
+  contextLengthTokens: string
+  maxOutputTokens: string
+  budgetUsdPerRun: string
+  maxUsdPerRequest: string
+  preferFast: boolean
+}
+
+const capabilityOptions = ['reasoning', 'coding', 'vision', 'tool-use', 'long-context', 'fast']
+
 function selectionKey(selection: Selection) {
   return `${selection.kind}:${selection.id}`
 }
@@ -122,6 +134,94 @@ function updateAgentModel(source: string, patch: Partial<AgentModelDraft>) {
       if (patch.effort.trim()) document.setIn(['model', 'effort'], patch.effort.trim())
       else document.deleteIn(['model', 'effort'])
     }
+    return document.toString({ lineWidth: 0 })
+  } catch {
+    return undefined
+  }
+}
+
+function parseAgentAutoModel(source: string): AgentAutoModelDraft | undefined {
+  try {
+    const document = parseDocument(source, {
+      prettyErrors: false,
+      uniqueKeys: true,
+      strict: true,
+      schema: 'core',
+    })
+    if (document.errors.length || document.warnings.length) return undefined
+    const value = document.toJS({ maxAliasCount: 20 }) as unknown
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+    const record = value as Record<string, unknown>
+    const autoModel =
+      record.autoModel && typeof record.autoModel === 'object' && !Array.isArray(record.autoModel)
+        ? record.autoModel as Record<string, unknown>
+        : {}
+    const text = (field: unknown) => (typeof field === 'number' && Number.isFinite(field) ? String(field) : '')
+    const capabilities = Array.isArray(autoModel.capabilities)
+      ? autoModel.capabilities.filter((item): item is string =>
+          typeof item === 'string' && capabilityOptions.includes(item),
+        )
+      : []
+    return {
+      enabled: record.modelPolicy === 'auto',
+      capabilities,
+      contextLengthTokens: text(autoModel.contextLengthTokens),
+      maxOutputTokens: text(autoModel.maxOutputTokens),
+      budgetUsdPerRun: text(autoModel.budgetUsdPerRun),
+      maxUsdPerRequest: text(autoModel.maxUsdPerRequest),
+      preferFast: autoModel.preferFast === true,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function updateAgentAutoModel(source: string, patch: Partial<AgentAutoModelDraft>) {
+  try {
+    const current = parseAgentAutoModel(source)
+    const next: AgentAutoModelDraft = {
+      enabled: current?.enabled ?? false,
+      capabilities: current?.capabilities ?? [],
+      contextLengthTokens: current?.contextLengthTokens ?? '',
+      maxOutputTokens: current?.maxOutputTokens ?? '',
+      budgetUsdPerRun: current?.budgetUsdPerRun ?? '',
+      maxUsdPerRequest: current?.maxUsdPerRequest ?? '',
+      preferFast: current?.preferFast ?? false,
+      ...patch,
+    }
+    const document = parseDocument(source, {
+      prettyErrors: false,
+      uniqueKeys: true,
+      strict: true,
+      schema: 'core',
+    })
+    if (document.errors.length || document.warnings.length) return undefined
+    if (!next.enabled) {
+      document.deleteIn(['modelPolicy'])
+      document.deleteIn(['autoModel'])
+      return document.toString({ lineWidth: 0 })
+    }
+    const positiveInteger = (value: string) => {
+      const parsed = Number(value)
+      return value.trim() && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+    }
+    const positiveNumber = (value: string) => {
+      const parsed = Number(value)
+      return value.trim() && Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
+    }
+    const autoModel: Record<string, unknown> = {}
+    if (next.capabilities.length) autoModel.capabilities = next.capabilities
+    const contextLengthTokens = positiveInteger(next.contextLengthTokens)
+    if (contextLengthTokens !== undefined) autoModel.contextLengthTokens = contextLengthTokens
+    const maxOutputTokens = positiveInteger(next.maxOutputTokens)
+    if (maxOutputTokens !== undefined) autoModel.maxOutputTokens = maxOutputTokens
+    const budgetUsdPerRun = positiveNumber(next.budgetUsdPerRun)
+    if (budgetUsdPerRun !== undefined) autoModel.budgetUsdPerRun = budgetUsdPerRun
+    const maxUsdPerRequest = positiveNumber(next.maxUsdPerRequest)
+    if (maxUsdPerRequest !== undefined) autoModel.maxUsdPerRequest = maxUsdPerRequest
+    if (next.preferFast) autoModel.preferFast = true
+    document.setIn(['modelPolicy'], 'auto')
+    document.setIn(['autoModel'], autoModel)
     return document.toString({ lineWidth: 0 })
   } catch {
     return undefined
@@ -275,6 +375,7 @@ export function ConfigurationWorkspace({
   const dirty = !!key && content !== selectedSource
   const selectedRevision = selectedAgent?.revision ?? selectedPrompt?.revision ?? selectedWorkflow?.revision
   const model = selectedAgent ? agentModel(content) : undefined
+  const autoModel = selectedAgent ? parseAgentAutoModel(content) : undefined
   const providerId = model?.providerId ?? ''
   const provider = providers.find((item) => item.id === providerId)
   const filteredModels = (catalog?.models ?? []).filter((item) => {
@@ -345,6 +446,11 @@ export function ConfigurationWorkspace({
 
   function patchModel(patch: Partial<AgentModelDraft>) {
     const next = updateAgentModel(content, patch)
+    if (next !== undefined) edit(next)
+  }
+
+  function patchAutoModel(patch: Partial<AgentAutoModelDraft>) {
+    const next = updateAgentAutoModel(content, patch)
     if (next !== undefined) edit(next)
   }
 
@@ -640,6 +746,87 @@ export function ConfigurationWorkspace({
                       </div>
                     )}
                     {providerError && <ErrorBox message={providerError} />}
+
+                    <label className="cfg-policy-toggle">
+                      <input
+                        type="checkbox"
+                        checked={autoModel?.enabled ?? false}
+                        onChange={(event) => patchAutoModel({ enabled: event.target.checked })}
+                      />
+                      <span>
+                        自动智能分配模型
+                        <small>由本机模型规划器按能力、上下文、预算和速度确定性选择。</small>
+                      </span>
+                    </label>
+                    {autoModel?.enabled && (
+                      <div className="cfg-policy-fields">
+                        <label>所需能力</label>
+                        <div className="cfg-check-list">
+                          {capabilityOptions.map((capability) => (
+                            <label key={capability}>
+                              <input
+                                type="checkbox"
+                                checked={autoModel.capabilities.includes(capability)}
+                                onChange={(event) => {
+                                  const capabilities = event.target.checked
+                                    ? [...autoModel.capabilities, capability]
+                                    : autoModel.capabilities.filter((item) => item !== capability)
+                                  patchAutoModel({ capabilities })
+                                }}
+                              />
+                              {capability}
+                            </label>
+                          ))}
+                        </div>
+                        <label htmlFor="cfg-auto-context">上下文长度上限（tokens）</label>
+                        <input
+                          id="cfg-auto-context"
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={autoModel.contextLengthTokens}
+                          onChange={(event) => patchAutoModel({ contextLengthTokens: event.target.value })}
+                        />
+                        <label htmlFor="cfg-auto-output">输出长度上限（tokens）</label>
+                        <input
+                          id="cfg-auto-output"
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={autoModel.maxOutputTokens}
+                          onChange={(event) => patchAutoModel({ maxOutputTokens: event.target.value })}
+                        />
+                        <label htmlFor="cfg-auto-budget">单次运行预算（USD）</label>
+                        <input
+                          id="cfg-auto-budget"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={autoModel.budgetUsdPerRun}
+                          onChange={(event) => patchAutoModel({ budgetUsdPerRun: event.target.value })}
+                        />
+                        <label htmlFor="cfg-auto-request">单次请求上限（USD）</label>
+                        <input
+                          id="cfg-auto-request"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={autoModel.maxUsdPerRequest}
+                          onChange={(event) => patchAutoModel({ maxUsdPerRequest: event.target.value })}
+                        />
+                        <label className="cfg-policy-toggle">
+                          <input
+                            type="checkbox"
+                            checked={autoModel.preferFast}
+                            onChange={(event) => patchAutoModel({ preferFast: event.target.checked })}
+                          />
+                          <span>优先速度<small>关闭时按质量优先，同质量再比较成本。</small></span>
+                        </label>
+                        <small className="cfg-hint">
+                          显式的节点模型或运行请求模型仍会覆盖自动规划。下面的静态模型仅作为回退配置。
+                        </small>
+                      </div>
+                    )}
 
                     <label htmlFor="cfg-model-search">搜索模型目录</label>
                     <div className="cfg-search">

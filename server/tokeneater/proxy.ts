@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { compressMessages } from './context-compressor.ts'
+import { compressMessages, compressResponsesInput } from './context-compressor.ts'
 import { repairChatCompletions, repairResponsesJson } from './request-repair.ts'
 import type { NormalizedUsage } from './types.ts'
 import type { UsageLedger } from './usage-ledger.ts'
@@ -126,7 +126,11 @@ function prepareBody(
     return Buffer.from(JSON.stringify({ ...parsed, messages: compressed.messages }))
   }
   const repaired = repairResponsesJson(text)
-  return Buffer.from(repaired.repaired as string)
+  if (!compression?.enabled || compression.instructions === undefined || compression.instructions === null)
+    return Buffer.from(repaired.repaired as string)
+  const parsed = JSON.parse(repaired.repaired as string) as Record<string, unknown>
+  const compressed = compressResponsesInput(parsed.input, compression.instructions)
+  return Buffer.from(JSON.stringify({ ...parsed, input: compressed.input }))
 }
 
 function usageFor(
@@ -273,6 +277,7 @@ export class TokenProxyServer {
     }
     const now = (this.options.now ?? (() => new Date()))()
     const requestId = requestIdFor(request, prepared, now.toISOString())
+    const model = safeHeaderValue(request.headers['x-openrigweb-model']) ?? 'unknown'
     const upstream = upstreamUrl(snapshot.baseUrl, upstreamPath, url.searchParams.toString())
 
     let upstreamResponse: Response
@@ -289,17 +294,31 @@ export class TokenProxyServer {
     if (upstreamResponse.status >= 300 && upstreamResponse.status < 400)
       return json(response, 502, { error: '供应商返回了不被允许的重定向' })
 
+    const contentType = upstreamResponse.headers.get('content-type') ?? 'application/json'
+    if (contentType.toLowerCase().includes('text/event-stream') && upstreamResponse.body) {
+      await this.streamUpstream(
+        request,
+        response,
+        upstreamResponse,
+        type,
+        providerId,
+        model,
+        requestId,
+        now,
+      )
+      return
+    }
+
     const upstreamBody = Buffer.from(await upstreamResponse.arrayBuffer())
     if (upstreamBody.length > this.maximumResponseBodyBytes)
       return json(response, 502, { error: '供应商响应超出上限' })
-    const contentType = upstreamResponse.headers.get('content-type') ?? 'application/json'
     const usage = usageFor(type, contentType, upstreamBody)
     try {
       this.options.ledger?.record({
         subscriptionKey: `provider:${providerId}`,
         requestId,
         providerId,
-        model: safeHeaderValue(request.headers['x-openrigweb-model']) ?? 'unknown',
+        model,
         recordedAt: now.toISOString(),
         usage,
       })
@@ -310,7 +329,66 @@ export class TokenProxyServer {
     response.statusCode = upstreamResponse.status
     response.setHeader('content-type', contentType)
     response.setHeader('cache-control', 'no-store')
+    const retryAfter = upstreamResponse.headers.get('retry-after')
+    if (retryAfter) response.setHeader('retry-after', retryAfter)
     response.end(upstreamBody)
+  }
+
+  private async streamUpstream(
+    request: IncomingMessage,
+    response: ServerResponse,
+    upstream: Response,
+    type: ReturnType<typeof requestType>,
+    providerId: string,
+    model: string,
+    requestId: string,
+    now: Date,
+  ) {
+    response.statusCode = upstream.status
+    response.setHeader('content-type', upstream.headers.get('content-type') ?? 'text/event-stream')
+    response.setHeader('cache-control', 'no-store')
+    const chunks: Buffer[] = []
+    let bytes = 0
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    request.once('aborted', abort)
+    request.once('close', abort)
+    try {
+      const body = upstream.body as AsyncIterable<Uint8Array> | null
+      if (!body) {
+        response.end()
+        return
+      }
+      for await (const chunk of body) {
+        const buffer = Buffer.from(chunk)
+        bytes += buffer.length
+        if (bytes > this.maximumResponseBodyBytes) {
+          response.destroy()
+          return
+        }
+        chunks.push(buffer)
+        response.write(buffer)
+      }
+      response.end()
+      const captured = Buffer.concat(chunks)
+      const usage = extractSseUsage([captured.toString('utf8')])
+      try {
+        this.options.ledger?.record({
+          subscriptionKey: `provider:${providerId}`,
+          requestId,
+          providerId,
+          model,
+          recordedAt: now.toISOString(),
+          usage,
+        })
+      } catch {
+        // Ledger failure must not fail a live model request.
+      }
+    } finally {
+      request.off('aborted', abort)
+      request.off('close', abort)
+      if (!response.writableEnded) response.end()
+    }
   }
 }
 
