@@ -17,12 +17,14 @@ import { ProviderError, normalizeProviderUrl } from './provider-url.ts'
 import type {
   AgentModelBinding,
   CredentialStoreInfo,
+  ModelDescriptor,
   ProviderCatalog,
   ProviderDiagnostics,
   ProviderProtocol,
   ProviderTestResult,
   ProviderView,
 } from '../shared/providers.ts'
+import type { ModelCandidate, ModelCapability } from './tokeneater/types.ts'
 
 export interface ProviderCreateInput {
   displayName?: unknown
@@ -111,6 +113,35 @@ function normalizeError(error: unknown) {
   return new ProviderError('upstream_failed', '供应商操作失败，详细信息未返回以避免泄露密钥', 502)
 }
 
+const plannerCapabilities = new Set<ModelCapability>([
+  'reasoning',
+  'coding',
+  'vision',
+  'tool-use',
+  'long-context',
+  'fast',
+])
+
+function numberFromMetadata(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+function candidateFor(provider: StoredProvider, descriptor: ModelDescriptor): ModelCandidate {
+  const metadata = descriptor.metadata?.value ?? {}
+  return {
+    providerId: provider.id,
+    model: descriptor.id,
+    ...(descriptor.contextWindow === undefined ? {} : { contextWindow: descriptor.contextWindow }),
+    ...(descriptor.maxOutputTokens === undefined ? {} : { maxOutputTokens: descriptor.maxOutputTokens }),
+    capabilities: (descriptor.capabilities ?? [])
+      .filter((capability): capability is ModelCapability => plannerCapabilities.has(capability as ModelCapability)),
+    quality: numberFromMetadata(metadata.quality) ?? 1,
+    speed: numberFromMetadata(metadata.speed) ?? 1,
+    ...(numberFromMetadata(metadata.costPerMInput) === undefined ? {} : { costPerMInput: numberFromMetadata(metadata.costPerMInput) }),
+    ...(numberFromMetadata(metadata.costPerMOutput) === undefined ? {} : { costPerMOutput: numberFromMetadata(metadata.costPerMOutput) }),
+  }
+}
+
 function testFailure(error: ProviderError, kind: 'metadata' | 'model'): ProviderTestResult {
   return {
     ok: false,
@@ -197,6 +228,23 @@ export class ProviderService {
         model: requestedModel,
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       }
+    })
+  }
+
+  /**
+   * Enumerate planner candidates without making any upstream request. Only
+   * providers with a stored credential are considered; cost, quality and speed
+   * come from cached or manual model metadata, so missing data stays unknown.
+   */
+  listPlannerCandidates(): Promise<ModelCandidate[]> {
+    return this.exclusive(async () => {
+      const candidates: ModelCandidate[] = []
+      for (const provider of this.registry.list()) {
+        if (provider.credentialRevision === 0 || !(await this.hasCredential(provider))) continue
+        const catalog = this.catalog.get(provider, this.adapter(provider).version)
+        for (const model of catalog.models) candidates.push(candidateFor(provider, model))
+      }
+      return candidates
     })
   }
 

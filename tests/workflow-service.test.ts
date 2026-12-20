@@ -4,8 +4,9 @@ import { format } from 'node:util'
 import { test } from 'node:test'
 import { stringify } from 'yaml'
 import type { AgentModelBinding, AgentModelSelection } from '../shared/providers.ts'
-import type { ModelDeclaration, WorkflowNode } from '../shared/configuration.ts'
+import type { AutoModelPolicy, ModelDeclaration, WorkflowNode } from '../shared/configuration.ts'
 import type { Project } from '../shared/types.ts'
+import type { ModelCandidate } from '../server/tokeneater/types.ts'
 import { observeWorkflowAttempt, requestWorkflowApproval, WorkflowTransitionError } from '../shared/workflow-runtime.ts'
 import { WorkflowRequestError, WorkflowService } from '../server/orchestrator/workflow-service.ts'
 import { WorkflowStoreError } from '../server/orchestrator/workflow-store.ts'
@@ -45,6 +46,7 @@ function writeAgent(
     runtime?: string
     prompt?: string
     maxAttempts?: number
+    autoModel?: AutoModelPolicy
   } = {},
 ) {
   const view = fixture.registry.read(fixture.root)
@@ -65,6 +67,7 @@ function writeAgent(
       displayName: id,
       runtime: { id: options.runtime ?? 'codex' },
       model: options.model ?? declaration('provider-default', `${id}-default`),
+      ...(options.autoModel === undefined ? {} : { modelPolicy: 'auto', autoModel: options.autoModel }),
       prompt: { file: `prompts/${id}.md` },
       permissions: { workspace: 'isolated-write', tools: ['git-read', 'workspace-write'] },
       ...(options.maxAttempts === undefined ? {} : { limits: { maxAttempts: options.maxAttempts } }),
@@ -93,6 +96,7 @@ function writeWorkflow(
 interface HarnessOptions {
   project?: Partial<Project>
   resolve?: (choice: AgentModelSelection, call: number) => AgentModelBinding
+  plannerCandidates?: ModelCandidate[]
 }
 
 function createHarness(
@@ -114,6 +118,7 @@ function createHarness(
         selections.push(structuredClone(choice))
         return options.resolve?.(choice, selections.length) ?? binding(choice)
       },
+      async listPlannerCandidates() { return options.plannerCandidates ?? [] },
     },
     projects: {
       get(id) {
@@ -188,7 +193,10 @@ test('uses header idempotency before body and replays without current state', as
       ensureDefaults() { throw new Error('replay must not read current configuration') },
       captureRun() { throw new Error('replay must not capture current configuration') },
     },
-    providers: { resolveAgentModelBinding() { throw new Error('replay must not resolve current providers') } },
+    providers: {
+      resolveAgentModelBinding() { throw new Error('replay must not resolve current providers') },
+      listPlannerCandidates() { throw new Error('replay must not enumerate current providers') },
+    },
     projects: { get() { throw new Error('replay must not read the current project') } },
     workspaces: { require() { throw new Error('replay must not inspect the current workspace') } },
     gitWorkspace: { createPlan() { throw new Error('replay must not inspect the Git repository') } },
@@ -254,6 +262,40 @@ test('applies node model, request override, agent override, then agent default i
     created.snapshot.agents.find((agent) => agent.id === 'agent-choice')?.defaultModel,
     selection('default-agent-choice', 'default-agent-choice', 'medium'),
   )
+})
+
+test('an auto-model Agent plans deterministically while explicit overrides still win', async (t) => {
+  const candidates: ModelCandidate[] = [
+    {
+      providerId: 'provider-main',
+      model: 'planner-model',
+      capabilities: ['coding'],
+      quality: 5,
+      speed: 2,
+    },
+    {
+      providerId: 'provider-main',
+      model: 'fast-model',
+      capabilities: ['coding'],
+      quality: 3,
+      speed: 9,
+    },
+  ]
+  const h = createHarness(t, {
+    plannerCandidates: candidates,
+    resolve(choice, call) { return binding(choice, 20 + call) },
+  })
+  writeAgent(h.fixture, 'lead', {
+    model: declaration('provider-default', 'lead-default'),
+    autoModel: { capabilities: ['coding'], preferFast: true },
+  })
+
+  const created = await h.service.createRun(h.fixture.project.id, {
+    workflowId: 'compact-delivery',
+  })
+  const plan = created.models.find((item) => item.nodeId === 'plan')
+  assert.equal(plan?.model.providerId, 'provider-main')
+  assert.equal(plan?.model.model, 'fast-model')
 })
 
 test('renders and freezes prompts and provider bindings; edits only affect new runs', async (t) => {

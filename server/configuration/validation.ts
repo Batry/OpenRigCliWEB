@@ -91,6 +91,11 @@ function optionalInteger(
     errors.push({ path, message: `必须是 ${minimum} 至 ${maximum} 的整数` })
 }
 
+function optionalNumber(value: unknown, path: string, errors: ConfigurationDiagnostic[]) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
+    errors.push({ path, message: '必须是非负数字' })
+}
+
 function modelDeclaration(value: unknown, path: string, errors: ConfigurationDiagnostic[]) {
   if (!object(value, path, errors)) return
   keys(value, ['providerId', 'modelId', 'effort'], path, errors)
@@ -102,7 +107,7 @@ function modelDeclaration(value: unknown, path: string, errors: ConfigurationDia
 export function validateAgentDefinition(value: unknown): AgentDefinition {
   const errors: ConfigurationDiagnostic[] = []
   if (object(value, '/', errors)) {
-    keys(value, ['apiVersion', 'kind', 'id', 'displayName', 'runtime', 'model', 'prompt', 'permissions', 'io', 'limits'], '', errors)
+    keys(value, ['apiVersion', 'kind', 'id', 'displayName', 'runtime', 'model', 'modelPolicy', 'autoModel', 'prompt', 'permissions', 'io', 'limits'], '', errors)
     if (value.apiVersion !== configurationApiVersion) errors.push({ path: 'apiVersion', message: `必须为 ${configurationApiVersion}` })
     if (value.kind !== 'Agent') errors.push({ path: 'kind', message: '必须为 Agent' })
     identifier(value.id, 'id', errors)
@@ -120,6 +125,24 @@ export function validateAgentDefinition(value: unknown): AgentDefinition {
     }
 
     modelDeclaration(value.model, 'model', errors)
+    if (value.modelPolicy !== undefined && value.modelPolicy !== 'auto')
+      errors.push({ path: 'modelPolicy', message: '仅支持 auto' })
+    if (value.autoModel !== undefined && object(value.autoModel, 'autoModel', errors)) {
+      keys(value.autoModel, ['capabilities', 'contextLengthTokens', 'maxOutputTokens', 'budgetUsdPerRun', 'maxUsdPerRequest', 'preferFast'], 'autoModel', errors)
+      const capabilities = array(value.autoModel.capabilities, 'autoModel.capabilities', errors, 16)
+      for (const [index, item] of capabilities.entries())
+        text(item, `autoModel.capabilities[${index}]`, errors, 80)
+      if (value.autoModel.contextLengthTokens !== undefined)
+        optionalInteger(value.autoModel.contextLengthTokens, 'autoModel.contextLengthTokens', errors, 1, 10_000_000_000)
+      if (value.autoModel.maxOutputTokens !== undefined)
+        optionalInteger(value.autoModel.maxOutputTokens, 'autoModel.maxOutputTokens', errors, 1, 10_000_000_000)
+      if (value.autoModel.budgetUsdPerRun !== undefined)
+        optionalNumber(value.autoModel.budgetUsdPerRun, 'autoModel.budgetUsdPerRun', errors)
+      if (value.autoModel.maxUsdPerRequest !== undefined)
+        optionalNumber(value.autoModel.maxUsdPerRequest, 'autoModel.maxUsdPerRequest', errors)
+      if (value.autoModel.preferFast !== undefined && typeof value.autoModel.preferFast !== 'boolean')
+        errors.push({ path: 'autoModel.preferFast', message: '必须是布尔值' })
+    }
 
     if (object(value.prompt, 'prompt', errors)) {
       keys(value.prompt, ['file'], 'prompt', errors)

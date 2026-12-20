@@ -23,6 +23,8 @@ import { renderPrompt, validateVariableName } from '../configuration/template.ts
 import type { ProviderService } from '../provider-service.ts'
 import type { Projects } from '../projects.ts'
 import type { RuntimeId } from '../runtime-launch-plan.ts'
+import { planModel } from '../tokeneater/model-planner.ts'
+import type { ModelCandidate, ModelCapability } from '../tokeneater/types.ts'
 import type { Workspaces } from '../workspaces.ts'
 import type { NativeAttemptDescriptor } from './native-attempt.ts'
 import type { WorkflowScheduler } from './workflow-scheduler.ts'
@@ -130,7 +132,7 @@ export interface WorkflowServiceOptions {
   workflowStore: WorkflowStore
   scheduler: Pick<WorkflowScheduler, 'wake'>
   configuration: Pick<ConfigurationRegistry, 'ensureDefaults' | 'captureRun'>
-  providers: Pick<ProviderService, 'resolveAgentModelBinding'>
+  providers: Pick<ProviderService, 'resolveAgentModelBinding' | 'listPlannerCandidates'>
   projects: Pick<Projects, 'get'>
   workspaces: Pick<Workspaces, 'require'>
   gitWorkspace: Pick<GitWorkspaceManager, 'createPlan'>
@@ -330,6 +332,42 @@ function nodeModel(node: WorkflowNode) {
     : undefined
 }
 
+function autoCapabilities(value: unknown): ModelCapability[] {
+  if (!Array.isArray(value)) return []
+  const allowed = new Set<ModelCapability>([
+    'reasoning', 'coding', 'vision', 'tool-use', 'long-context', 'fast',
+  ])
+  return value.filter((item): item is ModelCapability =>
+    typeof item === 'string' && allowed.has(item as ModelCapability),
+  )
+}
+
+function planAutoModel(
+  candidates: ModelCandidate[],
+  agent: RunAgentSnapshot,
+  node: WorkflowNode,
+): AgentModelSelection {
+  const policy = agent.definition.autoModel ?? {}
+  const planned = planModel({
+    candidates,
+    context: {
+      agentId: agent.definition.id,
+      nodeId: node.id,
+      ...(node.title ? { phase: node.title } : {}),
+      requiredCapabilities: autoCapabilities(policy.capabilities),
+      ...(policy.contextLengthTokens === undefined ? {} : { contextLengthTokens: policy.contextLengthTokens }),
+      ...(policy.maxOutputTokens === undefined ? {} : { maxOutputTokens: policy.maxOutputTokens }),
+      ...(policy.budgetUsdPerRun === undefined ? {} : { budgetUsdPerRun: policy.budgetUsdPerRun }),
+      ...(policy.maxUsdPerRequest === undefined ? {} : { maxUsdPerRequest: policy.maxUsdPerRequest }),
+      ...(policy.preferFast === undefined ? {} : { preferFast: policy.preferFast }),
+    },
+  })
+  return {
+    providerId: planned.selected.providerId,
+    model: planned.selected.model,
+  }
+}
+
 function cloneModel(model: AgentModelBinding): AgentModelBinding {
   return { ...model }
 }
@@ -338,7 +376,7 @@ export class WorkflowService {
   private readonly workflowStore: WorkflowStore
   private readonly scheduler: Pick<WorkflowScheduler, 'wake'>
   private readonly configuration: Pick<ConfigurationRegistry, 'ensureDefaults' | 'captureRun'>
-  private readonly providers: Pick<ProviderService, 'resolveAgentModelBinding'>
+  private readonly providers: Pick<ProviderService, 'resolveAgentModelBinding' | 'listPlannerCandidates'>
   private readonly projects: Pick<Projects, 'get'>
   private readonly workspaces: Pick<Workspaces, 'require'>
   private readonly gitWorkspace: Pick<GitWorkspaceManager, 'createPlan'>
@@ -423,16 +461,22 @@ export class WorkflowService {
       }
       return pending
     }
+    let plannerCandidates: ModelCandidate[] | undefined
+    const candidatesFor = async () => {
+      if (!plannerCandidates) plannerCandidates = await this.providers.listPlannerCandidates()
+      return plannerCandidates
+    }
 
     const bindings: WorkflowNodeBinding[] = []
     const runId = this.id()
     for (const node of workflow.nodes) {
       const agent = agentById.get(node.agent)!
-      const choice =
-        nodeModel(node) ??
-        request.nodeModels[node.id] ??
-        request.agentModels[node.agent] ??
-        agentModel(agent)
+      const explicitChoice =
+        nodeModel(node) ?? request.nodeModels[node.id] ?? request.agentModels[node.agent]
+      const choice = explicitChoice ??
+        (agent.definition.modelPolicy === 'auto'
+          ? planAutoModel(await candidatesFor(), agent, node)
+          : agentModel(agent))
       const model = cloneModel(await resolveModel(choice))
       const values: Record<string, string> = {
         ...request.variables,

@@ -565,7 +565,10 @@ test('a retry action recorded by WorkflowService is consumed by the real schedul
     workflowStore: fixture.store,
     scheduler: { wake(runId) { if (runId !== undefined) wakes.push(runId) } },
     configuration: fixture.registry,
-    providers: { async resolveAgentModelBinding() { return workflowModel } },
+    providers: {
+      async resolveAgentModelBinding() { return workflowModel },
+      async listPlannerCandidates() { return [] },
+    },
     projects: {
       get(id) {
         if (id !== fixture.project.id) throw new Error('project not found')

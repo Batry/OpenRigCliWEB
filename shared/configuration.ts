@@ -10,6 +10,16 @@ export interface ModelDeclaration {
   effort?: string
 }
 
+export interface AutoModelPolicy {
+  /** Planner-only filters. Explicit node or request model choices still win. */
+  capabilities?: string[]
+  contextLengthTokens?: number
+  maxOutputTokens?: number
+  budgetUsdPerRun?: number
+  maxUsdPerRequest?: number
+  preferFast?: boolean
+}
+
 export interface AgentDefinition {
   apiVersion: typeof configurationApiVersion
   kind: 'Agent'
@@ -22,6 +32,9 @@ export interface AgentDefinition {
     openRigAgentId?: string
   }
   model: ModelDeclaration
+  /** When 'auto', the static model declaration is a fallback display value. */
+  modelPolicy?: 'auto'
+  autoModel?: AutoModelPolicy
   prompt: {
     file: string
   }

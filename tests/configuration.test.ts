@@ -111,3 +111,25 @@ test('custom Agents may freeze one explicit OpenRig Agent spec id', () => {
     return true
   })
 })
+
+test('auto-model policies accept only planner filters and reject malformed budgets', () => {
+  const configured = structuredClone(agent)
+  configured.modelPolicy = 'auto'
+  configured.autoModel = {
+    capabilities: ['coding', 'tool-use'],
+    contextLengthTokens: 64_000,
+    maxOutputTokens: 8192,
+    budgetUsdPerRun: 0.5,
+    maxUsdPerRequest: 0.05,
+    preferFast: true,
+  }
+  assert.deepEqual(validateAgentDefinition(configured), configured)
+
+  const invalid = structuredClone(configured)
+  Object.assign(invalid.autoModel!, { budgetUsdPerRun: -1 })
+  assert.throws(() => validateAgentDefinition(invalid), (error: unknown) => {
+    assert.ok(error instanceof DefinitionError)
+    assert.ok(error.diagnostics.some((item) => item.path === 'autoModel.budgetUsdPerRun'))
+    return true
+  })
+})
