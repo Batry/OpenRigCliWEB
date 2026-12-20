@@ -26,33 +26,50 @@ function checkNode(path: string, directory = true) {
 
 export class Workspaces {
   private key = randomBytes(32)
-  constructor(
-    readonly roots: string[],
-    private run: RunJson,
-  ) {}
+  readonly roots: string[]
+  private rootEntries: { input: string; canonical: string }[]
+
+  constructor(roots: string[], private run: RunJson) {
+    this.rootEntries = roots.map((input) => {
+      const root = resolve(input)
+      const node = lstatSync(root, { throwIfNoEntry: false })
+      if (!node) throw new Error('项目根目录不存在')
+      if (node.isSymbolicLink()) throw new Error('项目根目录不能是符号链接')
+      if (!node.isDirectory()) throw new Error('项目根目录不是目录')
+      return { input: root, canonical: realpathSync(root) }
+    })
+    this.roots = [...new Set(this.rootEntries.map((root) => root.canonical))]
+  }
+
   inspect(input: string, create = false) {
     if (
       !input ||
       !isAbsolute(input) ||
       input.length > 1024 ||
       /[\x00-\x1f]/.test(input) ||
-      input.split('/').includes('..')
+      input.split(/[\\/]/).includes('..')
     )
-      throw new Error('请使用 WSL 绝对路径')
-    const path = resolve(input)
-    const root = this.roots.find((r) => path.startsWith(r + sep))
-    if (!root) throw new Error('请选择允许的项目根目录下的子目录')
-    let current = root
-    if (realpathSync(root) !== root) throw new Error('项目根目录已改变')
-    for (const part of path.slice(root.length + 1).split(sep)) {
+      throw new Error('请使用允许目录下的绝对路径')
+    const requested = resolve(input)
+    const entry = this.rootEntries.find(
+      ({ input: root, canonical }) =>
+        requested.startsWith(root + sep) || requested.startsWith(canonical + sep),
+    )
+    if (!entry) throw new Error('请选择允许的项目根目录下的子目录')
+    const matched = requested.startsWith(entry.input + sep) ? entry.input : entry.canonical
+    const relative = requested.slice(matched.length + 1)
+    const parts = relative.split(sep).filter(Boolean)
+    if (!parts.length) throw new Error('请选择允许的项目根目录下的子目录')
+    let current = entry.canonical
+    const path = join(entry.canonical, ...parts)
+    for (const part of parts) {
       const next = join(current, part)
       if (!checkNode(next)) {
         accessSync(current, constants.W_OK | constants.X_OK)
         if (!create) return { path, kind: 'new' as const }
         mkdirSync(next, { mode: 0o700 })
       }
-      if (realpathSync(next) !== next) throw new Error('目录解析不一致')
-      current = next
+      current = realpathSync(next)
     }
     for (const file of [
       'project.yaml',

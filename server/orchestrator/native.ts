@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute } from 'node:path'
 import {
   roles,
   type AgentInfo,
@@ -12,15 +10,25 @@ import {
   type Step,
 } from '../../shared/development.ts'
 import type { Monitor, Project, Rig, RunJson } from '../../shared/types.ts'
+import type {
+  RuntimeSeatLaunchRequest,
+  RuntimeSeatLaunchResult,
+} from '../runtime-seat-launcher.ts'
+import { seatIdentity } from '../seat-identity.ts'
+import {
+  createNativeQueueItem,
+  readNativeQueueItem,
+  verifiedNativeReceipt,
+  type NativeQueueBinding,
+} from './native-attempt.ts'
 
 const allowed = new Set([...roles('compact'), ...roles('fullstack')])
 const runtimes = new Set(['codex', 'claude-code', 'pi'])
-const sessionFor = (p: Project, role: Role) => `main-${role}@${p.rigName}`
 
 function binding(p: Project, monitor: Monitor): Rig {
   if (!p.ready || !p.rigId || !isAbsolute(p.path)) throw new Error('请先初始化项目并绑定 Rig')
   if (monitor.state !== 'running') throw new Error('无法确认本机 OpenRig 服务正在运行')
-  // Queue destinations use names, while grow uses IDs. Both must select the same rig.
+  // Queue destinations use names, while seat launches use IDs. Both must select the same rig.
   const matches = monitor.rigs.filter((r) => r.id === p.rigId || r.name === p.rigName)
   const rig = matches[0]
   if (
@@ -39,7 +47,11 @@ function binding(p: Project, monitor: Monitor): Rig {
 function destination(p: Project, step: Step) {
   if (!/^qitem-[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12}$/.test(step.id))
     throw new Error('步骤需要固定的 qitem-UUID 标识')
-  if (!p.rigId || !allowed.has(step.role) || step.session !== sessionFor(p, step.role))
+  if (
+    !p.rigId ||
+    !allowed.has(step.role) ||
+    step.session !== seatIdentity(step.role, p.rigName).session
+  )
     throw new Error('步骤未绑定到项目 main 角色的会话')
   for (const scope of [step.mission, step.slice]) {
     if (scope !== undefined && (!scope || /^-|[\s,\x00-\x1f]/.test(scope)))
@@ -55,42 +67,28 @@ function stepTag(p: Project, s: Step, body: string) {
   return `rigweb-step:${s.id}:${digest}`
 }
 
-const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : undefined)
-
 function receipt(p: Project, step: Step, row: Record<string, unknown>, sent?: string): Receipt {
-  if (
-    row?.qitemId !== step.id ||
-    row.sourceSession !== 'operator' ||
-    row.destinationSession !== step.session ||
-    row.createWarning ||
-    row.persisted === false ||
-    row.error ||
-    typeof row.body !== 'string' ||
-    (sent !== undefined && row.body !== sent) ||
-    !Array.isArray(row.tags) ||
-    !row.tags.includes(stepTag(p, step, row.body)) ||
-    (step.mission && !row.tags.includes(`mission:${step.mission}`)) ||
-    (step.slice && !row.tags.includes(`slice:${step.slice}`)) ||
-    typeof row.state !== 'string' ||
-    !row.state.trim()
-  )
-    throw new Error('OpenRig 队列回执与步骤不一致，请按原 ID 核对任务')
-  return {
-    id: step.id,
-    destination: step.session!,
-    state: row.state,
-    claimedAt: text(row.claimedAt),
-    result: text(row.resolution),
-    closure: text(row.closureReason),
-    evidence: text(row.evidenceRef),
-    blocker: text(row.blockedOn),
+  const body = sent ?? (typeof row?.body === 'string' ? row.body : '')
+  const binding: NativeQueueBinding = {
+    qitemId: step.id,
+    destinationSession: step.session!,
+    body,
+    summary: `自主开发 · ${step.phase} · ${step.role}`,
+    tag: stepTag(p, step, body),
+    ...(step.mission ? { mission: step.mission } : {}),
+    ...(step.slice ? { slice: step.slice } : {}),
   }
+  return verifiedNativeReceipt(row, binding, sent)
 }
 
 export class NativeTeam {
   constructor(
     private run: RunJson,
     private read: (force?: boolean) => Promise<Monitor>,
+    private launcher: {
+      launch(request: RuntimeSeatLaunchRequest): Promise<RuntimeSeatLaunchResult>
+      expectedRuntimeVersion(runtime: RuntimeSeatLaunchRequest['runtime']): string
+    },
   ) {}
 
   async inspect(p: Project, team: Settings['team']): Promise<Readiness> {
@@ -113,8 +111,7 @@ export class NativeTeam {
     })
     const rig = binding(p, monitor)
     const inspectRole = async (role: Role): Promise<AgentInfo> => {
-      const logical = `main.${role}`
-      const session = sessionFor(p, role)
+      const { nodeId: logical, session } = seatIdentity(role, p.rigName)
       const matches = rig.seats.filter((s) => s.name === logical || s.session === session)
       const seat = matches[0]
       const runtime = seat ? seat.runtime : p.runtime
@@ -186,32 +183,58 @@ export class NativeTeam {
     return { ok: true, message, agents }
   }
 
-  async grow(p: Project, missing: Role[], canDispatch = () => true): Promise<void> {
-    if (!missing.length) return
-    if (missing.some((role) => role === 'lead' || !allowed.has(role)))
+  async addMissing(
+    p: Project,
+    input: Pick<
+      RuntimeSeatLaunchRequest,
+      | 'agentId'
+      | 'openRigAgentId'
+      | 'runtime'
+      | 'profile'
+      | 'providerId'
+      | 'providerRevision'
+      | 'credentialRevision'
+      | 'model'
+      | 'reasoningEffort'
+      | 'attempt'
+      | 'generation'
+    >,
+  ): Promise<void> {
+    const { agentId } = input
+    if (agentId === 'lead' || !allowed.has(agentId as Role))
       throw new Error('只能自动添加 main 下的开发、测试和评审角色')
-    const readiness = await this.check(p, ['lead', ...new Set(missing)])
+    const role = agentId as Role
+    const readiness = await this.check(p, ['lead', role])
     if (!readiness.ok) throw new Error(readiness.message)
-    const members = readiness.agents.filter((a) => a.status === 'missing').map((a) => a.role)
-    if (!members.length || !canDispatch()) return
-    const result = await this.run(
-      ['grow', p.rigId!, ...members, '--pod', 'main', '--runtime', p.runtime, '--cwd', p.path, '--json'],
-      p.path,
-      120000 * members.length + 10000,
-    )
+    if (readiness.agents.find((agent) => agent.role === role)?.status !== 'missing')
+      throw new Error(`main.${role} 已存在，拒绝替换现有 Seat`)
+    if (p.runtime === 'terminal' || input.runtime !== p.runtime)
+      throw new Error('项目运行时已变化，拒绝启动 Seat')
+    const identity = seatIdentity(role, p.rigName)
+    const result = await this.launcher.launch({
+      rigId: p.rigId!,
+      rigName: p.rigName,
+      agentId: role,
+      ...(input.openRigAgentId === undefined ? {} : { openRigAgentId: input.openRigAgentId }),
+      runtime: input.runtime,
+      cwd: p.path,
+      ...(input.profile === undefined ? {} : { profile: input.profile }),
+      providerId: input.providerId,
+      providerRevision: input.providerRevision,
+      credentialRevision: input.credentialRevision,
+      model: input.model,
+      ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
+      attempt: input.attempt,
+      generation: input.generation,
+      expectedRuntimeVersion: this.launcher.expectedRuntimeVersion(input.runtime),
+    })
     if (
-      result?.ok !== true ||
-      result.rigId !== p.rigId ||
-      result.pod !== 'main' ||
-      !Array.isArray(result.nodes) ||
-      !members.every((role) =>
-        result.nodes.some(
-          (node: { logicalId: string; status: string }) =>
-            node.logicalId === `main.${role}` && node.status === 'launched',
-        ),
-      )
+      !result ||
+      result.nodeId !== identity.nodeId ||
+      result.seat !== identity.seat ||
+      result.session !== identity.session
     )
-      throw new Error('无法确认所有角色已启动，请重新检查团队状态')
+      throw new Error('运行时启动回执与目标角色不匹配')
   }
 
   async submit(p: Project, step: Step, body: string, canDispatch = () => true): Promise<Receipt> {
@@ -220,52 +243,27 @@ export class NativeTeam {
     if (!ok) throw new Error(message)
     if (agents[0].status === 'busy') throw new Error('Agent 正在执行其他任务，请稍后重试')
     if (agents[0].session !== session) throw new Error(`未找到已启动的 main.${step.role}，请先核实团队`)
-    const dir = await mkdtemp(join(tmpdir(), 'rigweb-'))
-    try {
-      const file = join(dir, 'body')
-      await writeFile(file, body, { mode: 0o600, flag: 'wx' })
-      if (!canDispatch()) throw new Error('已暂停派单')
-      const row = await this.run(
-        [
-          'queue',
-          'create',
-          '--id',
-          step.id,
-          '--source',
-          'operator',
-          '--destination',
-          session,
-          '--body-file',
-          file,
-          '--summary',
-          `自主开发 · ${step.phase} · ${step.role}`,
-          '--tags',
-          stepTag(p, step, body),
-          ...(step.mission ? ['--mission', step.mission] : []),
-          ...(step.slice ? ['--slice', step.slice] : []),
-          '--full',
-          '--json',
-        ],
-        p.path,
-      ).catch(() => {
-        throw new Error('未确认队列写入结果，请按原步骤 ID 核对')
-      })
-      return receipt(p, step, row, body)
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
+    const row = await createNativeQueueItem(
+      this.run,
+      {
+        qitemId: step.id,
+        destinationSession: session,
+        body,
+        summary: `自主开发 · ${step.phase} · ${step.role}`,
+        tag: stepTag(p, step, body),
+        ...(step.mission ? { mission: step.mission } : {}),
+        ...(step.slice ? { slice: step.slice } : {}),
+      },
+      p.path,
+      canDispatch,
+    )
+    return receipt(p, step, row, body)
   }
 
   async lookup(p: Project, step: Step): Promise<Receipt | undefined> {
     destination(p, step)
     // A seat can stop after completing the task. Recovery only needs the persisted binding and row.
-    let row
-    try {
-      row = await this.run(['queue', 'show', step.id, '--full', '--json'], p.path)
-    } catch (error) {
-      if (error instanceof Error && error.message === 'qitem_not_found') return undefined
-      throw new Error('无法读取 OpenRig 队列回执，请保留原步骤 ID 重试查询')
-    }
-    return receipt(p, step, row)
+    const row = await readNativeQueueItem(this.run, step.id, p.path)
+    return row === undefined ? undefined : receipt(p, step, row)
   }
 }

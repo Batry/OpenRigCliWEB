@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DevRun, Phase, Receipt, Role, Settings, Step } from '../../shared/development.ts'
+import { basename } from 'node:path'
+import { renderPrompt } from '../configuration/template.ts'
 
 export const phaseName: Record<Phase, string> = {
   plan: '需求拆解',
@@ -76,6 +78,35 @@ export function instructions(r: DevRun, s: Step) {
       break
   }
   const proof = s.phase === 'plan' || s.phase === 'check'
+  const configured = r.configurationSnapshot?.agents.find((agent) => agent.definition.id === s.role)
+  const agentPrompt = configured
+    ? renderPrompt(configured.prompt.source, {
+        'task.id': s.id,
+        'task.title': s.title,
+        'task.phase': s.phase,
+        'task.role': s.role,
+        'task.round': String(s.round),
+        'task.goal': r.brief,
+        'task.acceptance': r.criteria,
+        'project.path': r.path,
+        'project.name': basename(r.path),
+        'run.id': r.id,
+        'run.brief': r.brief,
+        'run.criteria': r.criteria,
+        'run.deadline': r.deadline ?? '',
+        'run.notes': r.notes.join('\n'),
+        'node.id': s.id,
+        'node.title': s.title,
+        'node.phase': s.phase,
+        'node.role': s.role,
+        'node.round': String(s.round),
+        'inputs.result': s.result ?? '',
+        'inputs.evidence': s.evidence ?? '',
+        'inputs.issue': s.issue ?? '',
+        'inputs.notes': r.notes.join('\n'),
+        'artifacts.proofPath': proofPath(s),
+      }).rendered
+    : ''
   const previous = r.steps
     .filter((t) => t.endedAt)
     .slice(-10)
@@ -86,6 +117,7 @@ export function instructions(r: DevRun, s: Step) {
     .join('\n')
   return [
     `你是 ${taskName[s.role]}。本次仅负责「${s.title}」，项目根目录 ${r.path}，调度截止 ${r.deadline}。`,
+    agentPrompt ? `Agent 项目约定\n${agentPrompt}` : '',
     `首先在此 Seat 执行 rig queue claim ${s.id} --json。确认领取后继续，若已关闭或已过期则停止。`,
     `项目目标\n${r.brief}`,
     `验收条件\n${r.criteria || '按需求逐项验证，包含构建和测试。'}`,

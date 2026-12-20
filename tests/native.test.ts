@@ -4,6 +4,11 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { test } from 'node:test'
 import { NativeTeam } from '../server/orchestrator/native.ts'
+import type {
+  RuntimeSeatLaunchRequest,
+  RuntimeSeatLaunchResult,
+} from '../server/runtime-seat-launcher.ts'
+import type { RuntimeId } from '../server/runtime-launch-plan.ts'
 import type { Role, Step } from '../shared/development.ts'
 import type { Monitor, Project, Rig, RunJson, Seat } from '../shared/types.ts'
 
@@ -44,18 +49,43 @@ function seat(role: Role, runtime = 'codex', pod = 'main'): Seat {
   }
 }
 
+const versions: Record<RuntimeId, string> = { codex: '0.172.0', 'claude-code': '0.172.0', pi: '0.172.0' }
+
+function launchInput(role: Role, overrides: Partial<RuntimeSeatLaunchRequest> = {}) {
+  return {
+    agentId: role,
+    runtime: 'codex' as RuntimeId,
+    providerId: 'provider-1',
+    providerRevision: 1,
+    credentialRevision: 2,
+    model: 'gpt-fixture',
+    attempt: 1,
+    generation: 0,
+    ...overrides,
+  }
+}
+
 function fixture(...seats: Seat[]) {
   const rig: Rig = { id: 'R1', name: 'demo', status: 'running', seats }
   const monitor: Monitor = { state: 'running', message: '', rigs: [rig], tasks: [] }
   const calls: string[][] = []
+  const launches: RuntimeSeatLaunchRequest[] = []
   const f = {
     calls,
+    launches,
     rig,
     monitor,
     status: {} as Record<string, unknown>,
     command: (async () => {
       throw new Error('unexpected command')
     }) as RunJson,
+    launch: async (request: RuntimeSeatLaunchRequest): Promise<RuntimeSeatLaunchResult> => ({
+      planId: 'plan-1',
+      nodeId: `main.${request.agentId}`,
+      seat: `main.${request.agentId}`,
+      session: `main-${request.agentId}@demo`,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }),
   }
   const run: RunJson = async (args, cwd, timeout) => {
     calls.push(args)
@@ -79,10 +109,20 @@ function fixture(...seats: Seat[]) {
       ...f.status,
     }
   }
-  const team = new NativeTeam(run, async (force) => {
-    assert.equal(force, true)
-    return monitor
-  })
+  const team = new NativeTeam(
+    run,
+    async (force) => {
+      assert.equal(force, true)
+      return monitor
+    },
+    {
+      launch: (request) => {
+        launches.push(request)
+        return f.launch(request)
+      },
+      expectedRuntimeVersion: (runtime) => versions[runtime],
+    },
+  )
   return { f, team }
 }
 
@@ -111,7 +151,7 @@ test('inspection reads existing main seats and lists only missing workers for th
   assert.equal(noLead.ok, false)
   assert.match(noLead.message, /缺少 main.lead/)
   assert.equal(noLead.agents[0].status, 'offline')
-  await assert.rejects(team.grow(project, ['qa']), /lead/)
+  await assert.rejects(team.addMissing(project, launchInput('builder')), /lead/)
 })
 
 test('stale snapshots, ambiguous rigs, mismatched seats and unknown directories cannot authorize writes', async () => {
@@ -150,7 +190,7 @@ test('stale snapshots, ambiguous rigs, mismatched seats and unknown directories 
     const { f, team } = fixture(seat('lead'))
     mutate(f.monitor)
     assert.equal((await team.inspect(project, 'compact')).ok, false)
-    await assert.rejects(team.grow(project, ['builder']))
+    await assert.rejects(team.addMissing(project, launchInput('builder')))
     await assert.rejects(team.submit(project, step, brief))
     assert.equal(f.calls.length, 0)
   }
@@ -208,7 +248,7 @@ test('custom Codex providers use native seat readiness without account login; re
   assert.deepEqual(f.calls, [['seat', 'status', step.session, '--json']])
   f.status = { startup_status: 'attention_required' }
   assert.equal((await team.inspect(project, 'compact')).ok, false)
-  await assert.rejects(team.grow(project, ['qa']), /未就绪/)
+  await assert.rejects(team.addMissing(project, launchInput('qa')), /未就绪/)
   await assert.rejects(team.submit(project, step, brief), /未就绪/)
   assert.ok(f.calls.every((args) => args[0] === 'seat'))
 })
@@ -222,40 +262,48 @@ test('Claude Code and Pi use native launch state, terminal is ineligible', async
   }
 })
 
-test('grow allows only missing workers, pins rig, pod, cwd and runtime, and checks launch outcomes', async () => {
+test('addMissing launches one missing worker with pinned identity and refuses any other state', async () => {
   const { f, team } = fixture(seat('lead'), seat('qa'), seat('backend', 'pi', 'other'))
   for (const role of ['lead', 'other.lead', '--new-pod'] as Role[])
-    await assert.rejects(team.grow(project, ['frontend', role]))
-  assert.equal(f.calls.length, 0)
-  const result = {
-    ok: true,
-    rigId: project.rigId,
-    pod: 'main',
-    nodes: ['frontend', 'backend'].map((role) => ({
-      logicalId: `main.${role}`,
-      status: 'launched',
-    })),
+    await assert.rejects(team.addMissing(project, launchInput(role)))
+  assert.equal(f.launches.length, 0)
+  await team.addMissing(project, launchInput('frontend'))
+  assert.equal(f.launches.length, 1)
+  assert.deepEqual(
+    { ...f.launches[0], expiresAt: undefined },
+    {
+      rigId: 'R1',
+      rigName: 'demo',
+      agentId: 'frontend',
+      runtime: 'codex',
+      cwd: project.path,
+      providerId: 'provider-1',
+      providerRevision: 1,
+      credentialRevision: 2,
+      model: 'gpt-fixture',
+      attempt: 1,
+      generation: 0,
+      expectedRuntimeVersion: '0.172.0',
+      expiresAt: undefined,
+    },
+  )
+  await assert.rejects(team.addMissing(project, launchInput('qa')), /已存在/)
+  await assert.rejects(
+    team.addMissing(project, launchInput('builder', { runtime: 'claude-code' })),
+    /运行时/,
+  )
+  f.launch = async (request) => ({
+    planId: 'plan-1',
+    nodeId: `main.${request.agentId}`,
+    seat: `main.${request.agentId}`,
+    session: `main-${request.agentId}@other`,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  })
+  await assert.rejects(team.addMissing(project, launchInput('builder')), /不匹配/)
+  f.launch = async () => {
+    throw new Error('运行时启动失败')
   }
-  f.command = async () => result
-  await team.grow(project, ['frontend', 'qa', 'backend', 'frontend'])
-  assert.deepEqual(f.calls.at(-1), [
-    'grow',
-    'R1',
-    'frontend',
-    'backend',
-    '--pod',
-    'main',
-    '--runtime',
-    'codex',
-    '--cwd',
-    project.path,
-    '--json',
-  ])
-  result.nodes[0].status = 'attention_required'
-  await assert.rejects(team.grow(project, ['frontend', 'backend']), /启动/)
-  f.rig.seats.push(seat('frontend'), seat('backend'))
-  await team.grow(project, ['frontend', 'backend'])
-  assert.equal(f.calls.filter((a) => a[0] === 'grow').length, 2)
+  await assert.rejects(team.addMissing(project, launchInput('builder')), /运行时启动失败/)
 })
 
 function option(args: string[], flag: string) {
@@ -334,6 +382,12 @@ test('a lost write reply can be reconciled by ID after reload even if the seat h
     },
     async () => {
       throw new Error('offline')
+    },
+    {
+      launch: async () => {
+        throw new Error('unexpected launch')
+      },
+      expectedRuntimeVersion: (runtime) => versions[runtime],
     },
   )
   const saved: Step = { ...step, state: 'pending', sentAt: at }
@@ -445,7 +499,7 @@ test('an unavailable worker is identified and cannot be silently replaced or rec
   const result = await team.inspect(project, 'compact')
   assert.equal(result.ok, false)
   assert.match(result.message, /main.builder.*未运行/)
-  await assert.rejects(team.grow(project, ['builder']), /未运行/)
+  await assert.rejects(team.addMissing(project, launchInput('builder')), /未运行/)
   await assert.rejects(team.submit(project, worker, brief), /未运行/)
   f.rig.seats.pop()
   await assert.rejects(team.submit(project, worker, brief), /main.builder/)

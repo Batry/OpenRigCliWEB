@@ -7,20 +7,27 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { cli, findCLI } from '../server/cli.ts'
+import { resolvePlatformPaths } from '../server/platform-paths.ts'
 import { OpenRigMonitor } from '../server/monitor.ts'
 import { NativeTeam } from '../server/orchestrator/native.ts'
 import { Scheduler } from '../server/orchestrator/scheduler.ts'
 import { proofPath } from '../server/orchestrator/workflow.ts'
 import { Scopes } from '../server/scopes.ts'
+import type {
+  RuntimeSeatLaunchRequest,
+  RuntimeSeatLaunchResult,
+} from '../server/runtime-seat-launcher.ts'
 import type { Project, RunJson } from '../shared/types.ts'
-import type { Step } from '../shared/development.ts'
+import { roles, type Role, type Step } from '../shared/development.ts'
+import type { AgentModelBinding } from '../shared/providers.ts'
 
 const home = process.env.OPENRIG_HOME || ''
 assert.match(home, /^\/tmp\/rigcliweb-test-[a-zA-Z0-9]+(?:\/instance)?$/)
 assert.equal(realpathSync(home), home)
 const port = Number(process.env.RIGWEB_DAEMON_PORT)
 assert.ok(Number.isInteger(port) && port > 1024 && port !== 7433)
-const { run } = cli(findCLI(), home)
+const paths = resolvePlatformPaths({ env: { ...process.env, OPENRIG_HOME: home } })
+const { run } = cli(findCLI(paths), home, paths)
 const monitor = new OpenRigMonitor(run, home)
 const state = await monitor.read(true)
 assert.equal(state.endpoint, `http://127.0.0.1:${port}`)
@@ -43,14 +50,14 @@ const p: Project = {
   opId: randomUUID(),
 }
 assert.ok(p.rigId)
+// The lead is an operator-owned prerequisite. Workers are added by the real
+// RuntimeSeatLauncher in production and by the terminal-backed stub below.
+await run(
+  ['grow', p.rigId, 'lead', '--pod', 'main', '--runtime', 'terminal', '--cwd', path, '--json'],
+  path,
+)
 const simulate: RunJson = async (args, cwd, ms) => {
   const command = [...args]
-  if (command[0] === 'grow') {
-    assert.equal(command[1], p.rigId)
-    const idx = command.indexOf('--runtime')
-    assert.ok(idx > 0)
-    command[idx + 1] = 'terminal'
-  }
   const row = await run(command, cwd, ms)
   if (args[0] === 'seat') {
     assert.equal(row.rig_id, p.rigId)
@@ -59,13 +66,48 @@ const simulate: RunJson = async (args, cwd, ms) => {
   }
   return row
 }
-const team = new NativeTeam(simulate, async () => {
-  const snapshot = await monitor.read(true)
-  assert.equal(snapshot.endpoint, state.endpoint)
-  const rig = snapshot.rigs.find((r) => r.id === p.rigId)
-  assert.ok(rig && rig.seats.every((s) => s.runtime === 'terminal' && s.cwd === path))
-  return { ...snapshot, rigs: [{ ...rig, seats: rig.seats.map((s) => ({ ...s, runtime: 'codex' })) }] }
-})
+const launcher = {
+  launch: async (request: RuntimeSeatLaunchRequest): Promise<RuntimeSeatLaunchResult> => {
+    assert.equal(request.rigId, p.rigId)
+    await run(
+      [
+        'grow',
+        request.rigId,
+        request.agentId,
+        '--pod',
+        'main',
+        '--runtime',
+        'terminal',
+        '--cwd',
+        path,
+        '--json',
+      ],
+      path,
+    )
+    return {
+      planId: `smoke-${request.agentId}-${request.attempt}-${request.generation}`,
+      nodeId: `main.${request.agentId}`,
+      seat: `main.${request.agentId}`,
+      session: `main-${request.agentId}@${name}`,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }
+  },
+  expectedRuntimeVersion: () => '0.172.0',
+}
+const team = new NativeTeam(
+  simulate,
+  async () => {
+    const snapshot = await monitor.read(true)
+    assert.equal(snapshot.endpoint, state.endpoint)
+    const rig = snapshot.rigs.find((r) => r.id === p.rigId)
+    assert.ok(rig && rig.seats.every((s) => s.runtime === 'terminal' && s.cwd === path))
+    return {
+      ...snapshot,
+      rigs: [{ ...rig, seats: rig.seats.map((s) => ({ ...s, runtime: 'codex' })) }],
+    }
+  },
+  launcher,
+)
 function respond(s: Step) {
   assert.equal(s.session, `main-${s.role}@${name}`)
   const ref = proofPath(s)
@@ -89,7 +131,18 @@ function respond(s: Step) {
   const cmd = `rig queue claim ${s.id} --json && rig queue update ${s.id} --state done --closure-reason no-follow-on --resolution 'PASS simulated ${s.role}' ${proof ? '--evidence-ref ' + ref : ''} --json`
   execFileSync('tmux', ['send-keys', '-t', s.session, cmd, 'Enter'])
 }
-const scheduler = new Scheduler(join(home, name + '.sqlite'), () => p, team, new Scopes(run))
+const scheduler = new Scheduler(
+  join(home, name + '.sqlite'),
+  () => p,
+  team,
+  new Scopes(run),
+  async (_role: Role, selection): Promise<AgentModelBinding> => ({
+    providerId: selection.providerId,
+    providerRevision: 1,
+    credentialRevision: 1,
+    model: selection.model,
+  }),
+)
 try {
   const settings = {
     id: randomUUID(),
@@ -101,8 +154,14 @@ try {
     team: 'compact',
     repairs: 0,
     start: true,
+    agentModels: Object.fromEntries(
+      roles('compact').map((role) => [
+        role,
+        { providerId: 'smoke-provider', model: 'smoke-model' },
+      ]),
+    ),
   } as const
-  const r = scheduler.submit(p.id, settings)
+  const r = await scheduler.submit(p.id, settings)
   mkdirSync(join(path, '.rigweb'))
   const sent = new Set<string>()
   for (let i = 0; i < 30; i++) {

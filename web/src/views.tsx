@@ -23,24 +23,54 @@ import type {
   TaskDetails,
 } from '../../shared/types.ts'
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: number,
+    readonly code?: string,
+    readonly revision?: string,
+    readonly retryAfter?: number,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
 export async function api<T>(
   url: string,
   csrf?: string,
   body?: unknown,
   method = body ? 'POST' : 'GET',
+  extraHeaders: Record<string, string> = {},
 ): Promise<T> {
   const response = await fetch('/api/' + url, {
     method,
     headers: {
       ...(body ? { 'content-type': 'application/json' } : {}),
       ...(csrf ? { 'x-csrf-token': csrf } : {}),
+      ...extraHeaders,
     },
     body: body ? JSON.stringify(body) : undefined,
   })
-  if (!response.headers.get('content-type')?.includes('json')) throw new Error('本地服务暂时无法访问')
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error || '操作失败')
-  return data
+  if (!response.headers.get('content-type')?.includes('json'))
+    throw new ApiError('本地服务暂时无法访问', response.status)
+  let data: unknown
+  try {
+    data = await response.json()
+  } catch {
+    throw new ApiError('本地服务返回了无法读取的响应', response.status)
+  }
+  if (!response.ok) {
+    const value = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+    throw new ApiError(
+      typeof value.error === 'string' ? value.error : '操作失败',
+      response.status,
+      typeof value.code === 'string' ? value.code : undefined,
+      typeof value.revision === 'string' ? value.revision : undefined,
+      typeof value.retryAfter === 'number' ? value.retryAfter : undefined,
+    )
+  }
+  return data as T
 }
 export const time = (date?: string) =>
   date && Number.isFinite(Date.parse(date))
@@ -48,6 +78,8 @@ export const time = (date?: string) =>
     : '暂无'
 export const busy = (p: Project) => ['preparing', 'daemon', 'launching', 'verifying'].includes(p.stage)
 export const labels: Record<string, string> = {
+  ok: '正常',
+  warning: '需注意',
   attention: '需处理',
   running: '运行中',
   stopped: '已停止',
@@ -72,11 +104,11 @@ export const labels: Record<string, string> = {
 }
 export function Badge({ status }: { status?: string }) {
   const s = status || 'unknown'
-  const style = ['running', 'active', 'done', 'launched'].includes(s)
+  const style = ['ok', 'running', 'active', 'done', 'launched'].includes(s)
     ? 'green'
     : ['failed', 'blocked', 'unauthorized'].includes(s)
       ? 'red'
-      : ['attention', 'uncertain', 'unverified', 'pending'].includes(s)
+    : ['warning', 'attention', 'uncertain', 'unverified', 'pending'].includes(s)
         ? 'amber'
         : ['in-progress', 'launching', 'verifying', 'preparing', 'daemon'].includes(s)
           ? 'blue'
@@ -242,7 +274,7 @@ export function NewProject({
             </label>
           </div>
           <label>
-            WSL 工作目录
+            工作目录
             <input
               required
               className="mono"
@@ -294,8 +326,8 @@ export function NewProject({
               : runtime === 'terminal'
                 ? '启动一个本地终端 Seat，不会调用 AI 模型。'
                 : runtime === 'codex'
-                  ? '支持 CC Switch 中转。请确保 WSL 的 Codex 已使用所选供应商配置。'
-                  : '请确保 WSL 中已安装并配置所选运行环境。'}
+                  ? '模型与供应商由 Codex 自身配置或已登录账号管理。'
+                  : '请确保本机已安装并配置所选运行环境。'}
           </p>
           {preview?.kind === 'nonempty' && (
             <div className="note">

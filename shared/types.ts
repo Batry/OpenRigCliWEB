@@ -43,6 +43,20 @@ export interface Monitor {
   truncated?: boolean
   warning?: string
 }
+export type DoctorStatus = 'ok' | 'warning' | 'blocked' | 'unknown'
+export interface DoctorCheck {
+  id: string
+  area: string
+  status: DoctorStatus
+  message: string
+  detail?: string
+  actionId?: string
+}
+export interface DoctorReport {
+  status: DoctorStatus
+  checkedAt: string
+  checks: DoctorCheck[]
+}
 export interface ScopeItem {
   id: string
   name: string
@@ -81,6 +95,15 @@ export interface Dashboard {
   version: string
   daemonBusy: boolean
   daemonError?: string
+}
+export interface InstallOpenRigResponse {
+  ok: true
+  installed: boolean
+  reused: boolean
+  source: 'explicit' | 'managed' | 'path'
+  version?: string
+  executable?: string
+  revision?: string
 }
 export interface Preview {
   path: string

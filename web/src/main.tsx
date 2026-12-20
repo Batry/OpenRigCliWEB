@@ -39,9 +39,10 @@ import {
   busy,
   time,
 } from './views.tsx'
-import type { Dashboard, Project } from '../../shared/types.ts'
+import type { Dashboard, DoctorReport, InstallOpenRigResponse, Project } from '../../shared/types.ts'
 import './style.css'
 import { Studio } from './Studio.tsx'
+import { Providers } from './providers.tsx'
 
 const pages = [
   ['overview', '总览', LayoutDashboard],
@@ -49,7 +50,7 @@ const pages = [
   ['projects', '项目管理', FolderKanban],
   ['rigs', 'Rig 监控', Network],
   ['tasks', '任务队列', ListChecks],
-  ['settings', '连接诊断', Settings2],
+  ['settings', '设置与连接', Settings2],
 ] as const
 const navigate = (id: string) => {
   location.hash = id
@@ -63,7 +64,26 @@ function App() {
     [dialog, setDialog] = useState(''),
     [value, setValue] = useState('')
   const [refreshing, setRefreshing] = useState(false)
+  const [doctor, setDoctor] = useState<DoctorReport>()
+  const [doctorLoading, setDoctorLoading] = useState(false)
+    , [doctorError, setDoctorError] = useState('')
+  const [installingOpenRig, setInstallingOpenRig] = useState(false)
   const request = useRef(0)
+  const doctorRequest = useRef(0)
+  async function loadDoctor() {
+    const n = ++doctorRequest.current
+    setDoctorLoading(true)
+    setDoctorError('')
+    try {
+      const report = await api<DoctorReport>('doctor')
+      if (n === doctorRequest.current) setDoctor(report)
+    } catch (error) {
+      if (n === doctorRequest.current)
+        setDoctorError((error as Error).message || '无法读取环境诊断')
+    } finally {
+      if (n === doctorRequest.current) setDoctorLoading(false)
+    }
+  }
   async function refresh(manual = false) {
     if (manual) setRefreshing(true)
     const n = ++request.current
@@ -75,7 +95,7 @@ function App() {
       }
     } catch {
       if (n === request.current)
-        setLost('无法访问 Web 服务，请检查 WSL 是否运行。当前保留上一次的监控数据。')
+        setLost('无法访问本地 Web 服务，请检查服务是否仍在运行。当前保留上一次的监控数据。')
     } finally {
       if (manual) setRefreshing(false)
     }
@@ -85,6 +105,9 @@ function App() {
     events.onmessage = () => void refresh()
     return () => events.close()
   }, [])
+  useEffect(() => {
+    if (route.split('/')[0] === 'settings') void loadDoctor()
+  }, [route])
   const polling = data?.projects.some(busy) || data?.daemonBusy
   useEffect(() => {
     void refresh()
@@ -134,6 +157,20 @@ function App() {
       'orange',
     ],
   ] as const
+  const doctorAreas = doctor
+    ? Array.from(
+        doctor.checks.reduce((groups, check) => {
+          const checks = groups.get(check.area) ?? []
+          checks.push(check)
+          groups.set(check.area, checks)
+          return groups
+        }, new Map<string, DoctorReport['checks']>()),
+      )
+    : []
+  const installAction = doctor?.checks.find((check) => check.actionId === 'install-openrig')
+  const checkedAt = doctor?.checkedAt
+    ? new Date(doctor.checkedAt).toLocaleString('zh-CN', { hour12: false })
+    : ''
   async function act(url: string, params: object = {}, remove = false) {
     setWorking(true)
     setActionError('')
@@ -146,6 +183,18 @@ function App() {
       setActionError((e as Error).message)
     } finally {
       setWorking(false)
+    }
+  }
+  async function installOpenRig() {
+    setInstallingOpenRig(true)
+    setDoctorError('')
+    try {
+      await api<InstallOpenRigResponse>('openrig/install', d.csrf, {})
+      await Promise.all([refresh(), loadDoctor()])
+    } catch (error) {
+      setDoctorError((error as Error).message || '安装 OpenRig 失败')
+    } finally {
+      setInstallingOpenRig(false)
     }
   }
   const startDaemon = (
@@ -209,7 +258,7 @@ function App() {
           <div>
             <h3>创建第一个项目</h3>
             <p>
-              选择 WSL 工作目录，启动一个 Rig，
+              选择本机工作目录，启动一个 Rig，
               <br />
               或接入已有的 OpenRig 工作区。
             </p>
@@ -251,7 +300,7 @@ function App() {
         <div className="machine">
           <SquareTerminal />
           <div>
-            Ubuntu <small>WSL 2 · 本机</small>
+            本机环境 <small>OpenRig 工作区</small>
           </div>
           <i className={'dot ' + (m.state === 'running' ? 'online' : '')} />
         </div>
@@ -274,7 +323,15 @@ function App() {
             <span className="muted sync">
               {m.lastSuccess ? '更新于 ' + time(m.lastSuccess) : '尚未同步'}
             </span>
-            <button className="icon" aria-label="刷新" title="刷新" onClick={() => refresh(true)}>
+            <button
+              className="icon"
+              aria-label="刷新"
+              title="刷新"
+              onClick={() => {
+                void refresh(true)
+                if (page === 'settings') void loadDoctor()
+              }}
+            >
               <RefreshCw className={refreshing ? 'spin' : ''} />
             </button>
           </div>
@@ -452,49 +509,125 @@ function App() {
             ))}
           {page === 'tasks' && <Tasks tasks={tasks} rigs={rigs} unknown={unavailable} />}
           {page === 'settings' && (
-            <section className="panel">
-              <div className="panel-head">
-                <h2>
-                  <ShieldCheck />
-                  本地连接
-                </h2>
-                {m.state === 'stopped' ? startDaemon : <Badge status={m.state} />}
-              </div>
-              <div className="details">
-                <span>运行状态</span>
-                <div>{m.message || '连接正常'}</div>
-                <span>CLI 版本</span>
-                <div>{d.version}</div>
-                <span>可执行文件</span>
-                <div className="mono">{d.cli || '未检测到'}</div>
-                <span>Daemon</span>
-                <div className="mono">
-                  {m.endpoint || '未连接'} {m.version}
+            <>
+              <section className="panel">
+                <div className="panel-head">
+                  <h2>
+                    <ShieldCheck />
+                    环境诊断
+                  </h2>
+                  <div className="row">
+                    <button className="link" disabled={doctorLoading} onClick={() => void loadDoctor()}>
+                      <RefreshCw className={doctorLoading ? 'spin' : ''} />
+                      重新读取
+                    </button>
+                    {doctor && <Badge status={doctor.status} />}
+                  </div>
                 </div>
-                <span>可用环境</span>
-                <div>{d.runtimes.join(' · ')}</div>
-                {d.runtimes.includes('codex') && (
-                  <>
-                    <span>Codex 接入</span>
-                    <div>
-                      根据 OpenRig 会话判断就绪状态，支持 CC Switch 和自定义供应商。
-                      <small>Web 服务所在环境的 Codex 配置目录</small>
-                      <code className="mono">{d.codexDirectory}</code>
-                    </div>
-                  </>
-                )}
-                <span>项目根目录</span>
-                <div>
-                  {d.roots.map((r) => (
-                    <p key={r} className="mono">
-                      {r}
-                    </p>
-                  ))}
+                <div className="doctor-summary">
+                  <div className="grow">
+                    <b>
+                      {doctor?.status === 'ok'
+                        ? '环境已就绪'
+                        : doctor?.status === 'blocked'
+                          ? '存在会阻止启动的问题'
+                          : doctor?.status === 'warning'
+                            ? 'OpenRigWeb 可以启动，但部分能力需要处理'
+                            : '仍有检查项等待后续配置'}
+                    </b>
+                    <small>
+                      {doctor
+                        ? `只读检查 · ${checkedAt || '时间未知'}`
+                        : doctorLoading
+                          ? '正在读取本机环境…'
+                          : '尚未读取环境诊断'}
+                    </small>
+                  </div>
+                  {installAction && (
+                    <button
+                      className="primary"
+                      disabled={installingOpenRig}
+                      onClick={() => void installOpenRig()}
+                    >
+                      {installingOpenRig ? <LoaderCircle className="spin" /> : <Play />}
+                      {installingOpenRig ? '正在安装 OpenRig' : '安装受管 OpenRig'}
+                    </button>
+                  )}
                 </div>
-                <span>数据刷新</span>
-                <div>事件通知 · 每 5 秒轮询</div>
-              </div>
-            </section>
+                <ErrorBox message={doctorError} />
+                {doctor ? (
+                  <div className="doctor-groups">
+                    {doctorAreas.map(([area, checks]) => (
+                      <section className="doctor-group" key={area}>
+                        <h3>
+                          {area} <span className="count">{checks.length}</span>
+                        </h3>
+                        <div className="doctor-list">
+                          {checks.map((check) => (
+                            <div className="doctor-check" key={check.id}>
+                              <Badge status={check.status} />
+                              <div className="grow">
+                                <b>{check.message}</b>
+                                {check.detail && <small className="mono">{check.detail}</small>}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                ) : doctorLoading ? (
+                  <div className="empty-line doctor-empty">
+                    <LoaderCircle className="spin" />
+                    正在读取环境…
+                  </div>
+                ) : null}
+              </section>
+              <Providers csrf={d.csrf} onChanged={() => void loadDoctor()} />
+              <section className="panel">
+                <div className="panel-head">
+                  <h2>
+                    <SquareTerminal />
+                    本地连接
+                  </h2>
+                  {m.state === 'stopped' ? startDaemon : <Badge status={m.state} />}
+                </div>
+                <div className="details">
+                  <span>运行状态</span>
+                  <div>{m.message || '连接正常'}</div>
+                  <span>CLI 版本</span>
+                  <div>{d.version}</div>
+                  <span>可执行文件</span>
+                  <div className="mono">{d.cli || '未检测到'}</div>
+                  <span>Daemon</span>
+                  <div className="mono">
+                    {m.endpoint || '未连接'} {m.version}
+                  </div>
+                  <span>可用环境</span>
+                  <div>{d.runtimes.join(' · ')}</div>
+                  {d.runtimes.includes('codex') && (
+                    <>
+                      <span>Codex 接入</span>
+                      <div>
+                        模型与供应商由 Codex 自身配置或已登录账号管理，Web 不复制密钥。
+                        <small>Web 服务所在环境的 Codex 配置目录</small>
+                        <code className="mono">{d.codexDirectory}</code>
+                      </div>
+                    </>
+                  )}
+                  <span>项目根目录</span>
+                  <div>
+                    {d.roots.map((r) => (
+                      <p key={r} className="mono">
+                        {r}
+                      </p>
+                    ))}
+                  </div>
+                  <span>数据刷新</span>
+                  <div>事件通知 · 每 5 秒轮询</div>
+                </div>
+              </section>
+            </>
           )}
         </div>
       </main>
@@ -533,7 +666,7 @@ function App() {
                 <p>从控制台移除「{current.name}」的登记。保留工作目录、Rig 和任务。</p>
               ) : dialog === 'path' ? (
                 <label>
-                  WSL 工作目录
+                  工作目录
                   <input required value={value} onChange={(e) => setValue(e.target.value)} />
                 </label>
               ) : (

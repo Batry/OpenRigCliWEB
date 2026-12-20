@@ -11,5 +11,15 @@
     "noEmit": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["server", "web", "shared", "tests", "scripts/studio-smoke.ts", "vite.config.ts"]
+  "include": [
+    "server",
+    "web",
+    "shared",
+    "tests",
+    "scripts/studio-smoke.ts",
+    "scripts/ensure-openrig.ts",
+    "scripts/provider-e2e.ts",
+    "scripts/runtime-wrapper.ts",
+    "vite.config.ts"
+  ]
 }

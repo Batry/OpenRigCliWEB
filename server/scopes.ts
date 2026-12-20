@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import type { RunJson, ScopeItem, WorkTree } from '../shared/types.ts'
 
 type Kind = 'mission' | 'slice'
@@ -18,6 +18,22 @@ function checkNode(path: string) {
   const node = lstatSync(path, { throwIfNoEntry: false })
   if (node?.isSymbolicLink()) throw new Error('工作树路径包含符号链接')
   return node
+}
+
+function canonicalReportedPath(path: string) {
+  let current = resolve(path)
+  const remaining: string[] = []
+  while (true) {
+    try {
+      return join(realpathSync(current), ...remaining.reverse())
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return current
+      const parent = dirname(current)
+      if (parent === current) return current
+      remaining.push(basename(current))
+      current = parent
+    }
+  }
 }
 
 // Only accept a literal missions.root. Never let an unchecked YAML override redirect rig.
@@ -52,7 +68,9 @@ function checkTree(dir: string, depth = 0) {
 }
 
 function inspect(path: string) {
-  if (realpathSync(path) !== path) throw new Error('工作区路径已改变')
+  const node = checkNode(path)
+  if (!node?.isDirectory()) throw new Error('工作区路径不是目录')
+  path = realpathSync(path)
   const conventional = checkNode(join(path, 'missions'))
   if (basename(path) === 'missions' && !conventional?.isDirectory())
     throw new Error('工作区缺少 missions 子目录')
@@ -89,8 +107,10 @@ function items(rows: Row[], root: string, parents?: Map<string, string>): ScopeI
     const paths = parents
       ? ['slices', 'closed'].map((dir) => join(root, row.mission!, dir, row.name))
       : [join(root, row.name)]
-    if (row.path !== undefined && !paths.includes(row.path))
-      throw new Error('OpenRig 返回的路径不属于当前工作树')
+    if (row.path !== undefined) {
+      const reported = canonicalReportedPath(row.path)
+      if (!paths.includes(reported)) throw new Error('OpenRig 返回的路径不属于当前工作树')
+    }
     // Older README-backed nodes may not yet have a dot-ID.
     const id = row.id ?? (mission ? `legacy:${mission}/${row.name}` : `legacy:${row.name}`)
     if (ids.has(id)) throw new Error('工作树存在重复 ID，无法核实目标')

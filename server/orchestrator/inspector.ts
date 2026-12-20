@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import { realpathSync } from 'node:fs'
 import { roles, type Role, type AgentDetail } from '../../shared/development.ts'
 import type { Project, Monitor, RunJson } from '../../shared/types.ts'
+import { seatIdentity } from '../seat-identity.ts'
 
 const call = promisify(execFile)
 function redact(raw: string) {
@@ -31,8 +32,8 @@ async function projectDiff(path: string) {
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
       })
     ).stdout
-  if (realpathSync((await git('rev-parse', '--show-toplevel')).trim()) !== path)
-    throw new Error('不同仓库')
+  const repository = realpathSync((await git('rev-parse', '--show-toplevel')).trim())
+  if (repository !== realpathSync(path)) throw new Error('不同仓库')
   const files = await git('status', '--short', '--untracked-files=normal', '--', '.')
   if (!files) return '工作区没有未提交变更'
   const patches = await Promise.all(
@@ -61,8 +62,9 @@ export async function agentDetail(
 ): Promise<AgentDetail> {
   if (![...roles('compact'), ...roles('fullstack')].includes(role)) throw new Error('无效的团队角色')
   const rig = m.rigs.find((r) => r.id === p.rigId && r.name === p.rigName)
+  const identity = seatIdentity(role, p.rigName)
   const seat = rig?.seats.find(
-    (s) => s.name === `main.${role}` && s.session === `main-${role}@${p.rigName}` && s.cwd === p.path,
+    (s) => s.name === identity.seat && s.session === identity.session && s.cwd === p.path,
   )
   if (m.state !== 'running' || !seat?.session || !p.ready || seat.runtime === 'terminal')
     throw new Error('未能核对项目中的 AI 会话')
@@ -86,11 +88,11 @@ export async function agentDetail(
         content,
       )
     )
-      result.warnings.push('当前为登录界面，请检查 WSL 中的供应商配置。')
+      result.warnings.push('当前为登录界面，请检查本机运行环境中的供应商配置。')
     else result.output = redact(content)
   } else
     result.warnings.push(
-      seat.attention ? '会话需要人工处理，请在 WSL 检查启动提示。' : '当前无法获取终端快照',
+      seat.attention ? '会话需要人工处理，请在本机运行环境检查启动提示。' : '当前无法获取终端快照',
     )
   if (usage.status === 'fulfilled' && Array.isArray(usage.value?.seats)) {
     const row = usage.value.seats.find((x: any) => x?.seatSession === session)

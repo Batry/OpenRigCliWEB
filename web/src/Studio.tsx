@@ -26,6 +26,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Settings2,
   ShieldCheck,
   Square,
   SquareTerminal,
@@ -48,6 +49,7 @@ import {
 } from '../../shared/development.ts'
 import type { Dashboard, Project } from '../../shared/types.ts'
 import { api, Dialog, ErrorBox, time } from './views.tsx'
+import { ConfigurationWorkspace } from './configuration.tsx'
 import './studio.css'
 
 const defaults: Settings = {
@@ -235,6 +237,7 @@ function Workspace({ d, project }: { d: Dashboard; project: Project }) {
   const [selected, setSelected] = useState<string>()
   const [edits, setEdits] = useState<Record<string, Settings>>({})
   const [history, setHistory] = useState(false)
+  const [configurationOpen, setConfigurationOpen] = useState(false)
   const [agent, setAgent] = useState<Role>()
   const [pending, setPending] = useState<Operation>()
   const [failure, setFailure] = useState<Commands['failure']>()
@@ -304,8 +307,9 @@ function Workspace({ d, project }: { d: Dashboard; project: Project }) {
     <div className="studio">
       <section className="panel st-toolbar">
         <ProjectPicker projects={d.projects} project={project} />
-        {(runs.length > 0 || selected) && (
-          <div className="row wrap">
+        <div className="row wrap">
+          {!configurationOpen && (runs.length > 0 || selected) && (
+            <>
             <button disabled={!runs.length || !!pending} onClick={() => setHistory(true)}>
               <History />
               开发历史<span className="count">{runs.length}</span>
@@ -316,9 +320,30 @@ function Workspace({ d, project }: { d: Dashboard; project: Project }) {
                 {edits[''] ? '继续编辑' : '新建任务'}
               </button>
             )}
-          </div>
-        )}
+            </>
+          )}
+          <button
+            disabled={!!pending}
+            aria-pressed={configurationOpen}
+            onClick={() => {
+              setConfigurationOpen((open) => !open)
+              setHistory(false)
+              setAgent(undefined)
+            }}
+          >
+            {configurationOpen ? <ChevronRight /> : <Settings2 />}
+            {configurationOpen ? '返回开发' : '配置 Agent 与工作流'}
+          </button>
+        </div>
       </section>
+      {configurationOpen ? (
+        <ConfigurationWorkspace
+          projectId={project.id}
+          projectPath={project.path}
+          csrf={d.csrf}
+        />
+      ) : (
+        <>
       {live.error && (
         <div className="row wrap">
           <div className="grow">
@@ -411,6 +436,8 @@ function Workspace({ d, project }: { d: Dashboard; project: Project }) {
         </Dialog>
       )}
       {agent && <AgentDialog base={base} role={agent} close={() => setAgent(undefined)} />}
+        </>
+      )}
     </div>
   )
 }
@@ -618,8 +645,8 @@ function Team({
             )}
             {project.runtime === 'codex' && readiness && !ready && (
               <details>
-                <summary>使用 CC Switch 中转</summary>
-                <p>请核对 CC Switch 中 Codex 的配置目录。Windows 与 WSL 各有一份配置。</p>
+                <summary>Codex 配置提示</summary>
+                <p>模型与供应商由 Codex 自身配置或已登录账号管理，Web 不复制密钥。</p>
                 <code className="st-login">{codexDirectory}</code>
                 <p>配置生效后检查对应的终端提示，再点「重新检查」。</p>
                 {readiness.agents
